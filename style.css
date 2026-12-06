@@ -400,3 +400,47 @@ textarea { resize: vertical; margin-bottom: 14px; }
   padding: 4px 8px; border-radius: 8px; font-size: 0.7rem; font-weight: 600; cursor: pointer; opacity: 0.2;
 }
 #matrixCanvas { position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; z-index: -1; pointer-events: none; display: none; background: #000; }
+/* =========================================
+   SKELETON LOADER (CARGA ANIMADA)
+========================================= */
+.skeleton-wrapper {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  animation: fadeInScale 0.3s ease forwards;
+}
+
+.skeleton-box {
+  background: linear-gradient(
+    90deg,
+    var(--input-bg) 25%,
+    var(--panel-border) 50%,
+    var(--input-bg) 75%
+  );
+  background-size: 200% 100%;
+  animation: skeletonShimmer 1.5s infinite linear;
+  border-radius: 12px;
+  border: 1px solid var(--panel-border);
+}
+
+@keyframes skeletonShimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+.skeleton-banner { height: 54px; width: 100%; }
+.skeleton-summary { height: 130px; width: 100%; }
+.skeleton-header-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+.skeleton-title { height: 28px; width: 45%; }
+.skeleton-search { height: 36px; width: 35%; }
+
+.skeleton-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14px;
+}
+.skeleton-card { height: 150px; width: 100%; }

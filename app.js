@@ -5,7 +5,7 @@ let currentGeneratedData = null;
 let availableModels = ['gemini-3.5-flash-lite', 'gemini-1.5-flash', 'gemini-1.5-pro'];
 let cachedModulesData = {};
 let uploadedFilesList = [];
-let lastSuccessfulModel = null; 
+let lastSuccessfulModel = null;
 
 const themeToggleBtn = document.getElementById('themeToggleBtn');
 
@@ -91,14 +91,14 @@ el.saveKeyBtn.addEventListener('click', () => {
 async function fetchAvailableModels(key) {
   el.keyStatus.textContent = 'Buscando modelos Gemini...';
   el.keyStatus.style.color = '#38bdf8';
-  
+
   try {
     const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${key}`);
     if (!res.ok) {
       const errData = await res.json().catch(() => ({}));
       throw new Error(errData.error?.message || `Error HTTP ${res.status}`);
     }
-    
+
     const data = await res.json();
     const validModels = (data.models || []).filter(m => {
       const name = m.name.replace('models/', '');
@@ -136,13 +136,45 @@ function updateKeyStatus(key, isValid, customMsg = '') {
 function showStatus(msg, type = 'info', showLoadingSpinner = true) {
   el.status.className = `status-banner ${type}`;
   el.status.style.display = 'flex';
-  el.status.innerHTML = showLoadingSpinner && type === 'info' 
-    ? `<span class="spinner"></span><span>${msg}</span>` 
+  el.status.innerHTML = showLoadingSpinner && type === 'info'
+    ? `<span class="spinner"></span><span>${msg}</span>`
     : `<span>${msg}</span>`;
 }
 
 function hideStatus() {
   el.status.style.display = 'none';
+}
+
+/* =========================================
+   RENDERIZADO DE SKELETON AL GENERAR
+========================================= */
+function renderSkeletonLoading(subject, goal) {
+  el.resultTitle.textContent = 'Generando Material de Estudio...';
+  el.bannerSubject.textContent = subject;
+  el.bannerGoal.textContent = `Objetivo: ${goal}`;
+  el.studyBanner.hidden = false;
+  el.saveTopicBtn.disabled = true;
+  el.saveTopicBtn.style.opacity = '0.5';
+
+  el.view.innerHTML = `
+    <div class="skeleton-wrapper">
+      <div class="skeleton-box skeleton-banner"></div>
+      <div class="skeleton-box skeleton-summary"></div>
+      <div class="skeleton-header-row">
+        <div class="skeleton-box skeleton-title"></div>
+        <div class="skeleton-box skeleton-search"></div>
+      </div>
+      <div class="skeleton-grid">
+        <div class="skeleton-box skeleton-card"></div>
+        <div class="skeleton-box skeleton-card"></div>
+        <div class="skeleton-box skeleton-card"></div>
+        <div class="skeleton-box skeleton-card"></div>
+      </div>
+    </div>
+  `;
+
+  el.resultCard.hidden = false;
+  el.resultCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
 el.navTabBtns.forEach(btn => {
@@ -176,7 +208,7 @@ async function fetchWithModelFallback(text, images, subject, goal, depth, modKey
         showStatus(`Procesando [${modKey.toUpperCase()}] con ${mTry}...`, 'info', true);
         const data = await fetchModuleFromGemini(text, images, subject, goal, depth, modKey, apiKey, mTry, 25000);
         if (data) {
-          lastSuccessfulModel = mTry; 
+          lastSuccessfulModel = mTry;
           return data;
         }
       } catch (err) {
@@ -206,9 +238,12 @@ async function generateAllModulesSequential() {
   if (!apiKey) return showStatus('Falta la Gemini API Key.', 'error', false);
   if (!text && imagesPayload.length === 0) return showStatus('Escribe texto, sube un documento o añade imágenes.', 'error', false);
 
-  el.resultCard.hidden = true;
   setControlsDisabled(true);
   cachedModulesData = {};
+  currentGeneratedData = null;
+
+  // Mostramos el Skeleton inmediatamente al iniciar la generación
+  renderSkeletonLoading(subject, goal);
 
   const modules = [
     { key: 'summary', name: 'Resumen y Conceptos' },
@@ -230,19 +265,21 @@ async function generateAllModulesSequential() {
     }
 
     currentGeneratedData = {
-      subject, goal, moduleType: currentModule, depth,
+      subject,
+      goal,
+      moduleType: currentModule,
+      depth,
       data: cachedModulesData[currentModule] || cachedModulesData['summary']
     };
 
     el.topTopicSubtitle.textContent = subject;
-    el.bannerSubject.textContent = subject;
-    el.bannerGoal.textContent = `Objetivo: ${goal}`;
-    el.studyBanner.hidden = false;
+    el.saveTopicBtn.disabled = false;
+    el.saveTopicBtn.style.opacity = '1';
 
-    el.resultCard.hidden = false;
     renderResult(currentModule, cachedModulesData[currentModule] || cachedModulesData['summary']);
     hideStatus();
   } catch (err) {
+    el.resultCard.hidden = true;
     showStatus(`Error en la generación: ${err.message}`, 'error', false);
   }
 
@@ -270,8 +307,8 @@ function renderFilePreviews() {
   }
 
   el.filePreviewContainer.innerHTML = uploadedFilesList.map((fileItem, idx) => {
-    const thumbContent = fileItem.type === 'image' 
-      ? `<img src="${fileItem.dataUrl || fileItem.src}" class="preview-thumb" alt="Vista previa">` 
+    const thumbContent = fileItem.type === 'image'
+      ? `<img src="${fileItem.dataUrl || fileItem.src}" class="preview-thumb" alt="Vista previa">`
       : `<div class="preview-thumb">📄</div>`;
 
     return `
@@ -295,7 +332,7 @@ window.openFileViewer = (index) => {
 
 function displayFileInViewer(item) {
   el.viewerTitle.textContent = `Visualizando: ${item.name}`;
-  
+
   if (item.type === 'image' || (item.dataUrl && item.dataUrl.startsWith('data:image'))) {
     el.viewerContentBox.innerHTML = `<img src="${item.dataUrl || item.src}" alt="${item.name}">`;
   } else if (item.dataUrl && item.dataUrl.startsWith('data:application/pdf')) {
@@ -453,7 +490,7 @@ async function renderResult(type, data) {
 
   if (type === 'summary') {
     el.resultTitle.textContent = 'Resumen y Conceptos Clave';
-    
+
     const generalSummaryText = data.generalSummary || 'Resumen general no disponible.';
     const conceptsList = data.concepts || (Array.isArray(data) ? data : []);
 
@@ -780,10 +817,29 @@ async function renderResult(type, data) {
   }
 }
 
+/* =========================================
+   GUARDADO DE TEMAS CON PROTECCIÓN DE CUOTA
+========================================= */
 el.saveTopicBtn.addEventListener('click', () => {
-  if (!currentGeneratedData) return;
-  const topics = JSON.parse(localStorage.getItem('studyline_saved_topics') || '[]');
-  
+  const hasCached = Object.keys(cachedModulesData).length > 0;
+  if (!currentGeneratedData && !hasCached) {
+    alert('Primero genera un tema antes de guardarlo.');
+    return;
+  }
+
+  let topics = [];
+  try {
+    topics = JSON.parse(localStorage.getItem('studyline_saved_topics') || '[]');
+  } catch (e) {
+    topics = [];
+  }
+
+  const baseSubject = currentGeneratedData?.subject || el.subject.value.trim() || 'Materia sin título';
+  const baseGoal = currentGeneratedData?.goal || el.goal.value.trim() || 'Estudio general';
+  const baseDepth = currentGeneratedData?.depth || el.depthSelect.value;
+  const activeData = cachedModulesData[currentModule] || cachedModulesData['summary'] || currentGeneratedData?.data;
+
+  // Primer intento: guardando con archivos adjuntos (si son ligeros)
   const savedFilesSnapshot = uploadedFilesList.map(f => ({
     name: f.name,
     type: f.type,
@@ -791,22 +847,47 @@ el.saveTopicBtn.addEventListener('click', () => {
     extractedText: f.extractedText || ''
   }));
 
-  const newTopic = {
+  const newTopicFull = {
     id: Date.now(),
     date: new Date().toLocaleDateString('es-MX', { day: '2-digit', month: 'short' }),
-    ...currentGeneratedData,
+    subject: baseSubject,
+    goal: baseGoal,
+    moduleType: currentModule,
+    depth: baseDepth,
+    data: activeData,
     allCachedData: cachedModulesData,
     filesSnapshot: savedFilesSnapshot
   };
 
-  topics.unshift(newTopic);
-  localStorage.setItem('studyline_saved_topics', JSON.stringify(topics));
-  renderSavedTopics();
-  alert('¡Tema guardado con éxito!');
+  try {
+    const updatedTopics = [newTopicFull, ...topics];
+    localStorage.setItem('studyline_saved_topics', JSON.stringify(updatedTopics));
+    renderSavedTopics();
+    alert('¡Tema guardado con éxito!');
+  } catch (err) {
+    // Si excede la cuota de 5MB de localStorage por PDFs/imágenes pesadas, guardamos solo los módulos generados
+    try {
+      const newTopicLight = {
+        ...newTopicFull,
+        filesSnapshot: [] // Omitimos los binarios pesados para asegurar que el tema sí se guarde
+      };
+      const updatedLight = [newTopicLight, ...topics];
+      localStorage.setItem('studyline_saved_topics', JSON.stringify(updatedLight));
+      renderSavedTopics();
+      alert('¡Tema guardado con éxito! (Los archivos adjuntos eran muy pesados y no se incluyeron en el historial, pero todo el contenido generado quedó guardado).');
+    } catch (innerErr) {
+      alert('El almacenamiento local de tu navegador está lleno. Elimina algún tema antiguo del historial e inténtalo de nuevo.');
+    }
+  }
 });
 
 function renderSavedTopics() {
-  const topics = JSON.parse(localStorage.getItem('studyline_saved_topics') || '[]');
+  let topics = [];
+  try {
+    topics = JSON.parse(localStorage.getItem('studyline_saved_topics') || '[]');
+  } catch (e) {
+    topics = [];
+  }
   el.savedCountBadge.textContent = topics.length;
 
   if (topics.length === 0) {
@@ -816,11 +897,12 @@ function renderSavedTopics() {
 
   el.savedTopicsContainer.innerHTML = topics.map(t => {
     const hasFiles = t.filesSnapshot && t.filesSnapshot.length > 0;
+    const modLabel = (t.moduleType || 'summary').toUpperCase();
     return `
       <div class="topic-item" style="flex-direction: column; align-items: stretch; gap: 6px;">
         <div class="topic-info" onclick="loadTopic(${t.id})">
           <div class="topic-title">${t.subject}</div>
-          <div class="topic-meta">${t.moduleType.toUpperCase()} • ${t.date}</div>
+          <div class="topic-meta">${modLabel} • ${t.date}</div>
         </div>
         ${hasFiles ? `
           <div style="display:flex; flex-direction:column; gap:4px; border-top: 1px solid var(--panel-border); padding-top: 6px;">
@@ -843,10 +925,11 @@ window.loadTopic = (id) => {
   const topics = JSON.parse(localStorage.getItem('studyline_saved_topics') || '[]');
   const t = topics.find(item => item.id === id);
   if (!t) return;
-  
+
   cachedModulesData = t.allCachedData || { [t.moduleType]: t.data };
-  
-  if (t.filesSnapshot) {
+  currentGeneratedData = t;
+
+  if (t.filesSnapshot && t.filesSnapshot.length > 0) {
     uploadedFilesList = t.filesSnapshot.map(f => ({
       name: f.name,
       type: f.type,
@@ -861,6 +944,9 @@ window.loadTopic = (id) => {
   el.bannerGoal.textContent = `Objetivo: ${t.goal || 'Estudio'}`;
   el.studyBanner.hidden = false;
   el.resultCard.hidden = false;
+  el.saveTopicBtn.disabled = false;
+  el.saveTopicBtn.style.opacity = '1';
+
   renderResult(currentModule, cachedModulesData[currentModule] || t.data);
   el.resultCard.scrollIntoView({ behavior: 'smooth' });
 };
