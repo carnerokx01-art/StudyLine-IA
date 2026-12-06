@@ -268,7 +268,7 @@ async function fetchWithModelFallback(text, inlineAttachments, subject, goal, de
     for (let attempt = 1; attempt <= 2; attempt++) {
       try {
         showStatus(`Procesando [${modKey.toUpperCase()}] con ${mTry}...`, 'info', true);
-        const data = await fetchModuleFromGemini(text, inlineAttachments, subject, goal, depth, modKey, apiKey, mTry, 28000);
+        const data = await fetchModuleFromGemini(text, inlineAttachments, subject, goal, depth, modKey, apiKey, mTry, 35000);
         if (data !== null && data !== undefined) {
           lastSuccessfulModel = mTry;
           return data;
@@ -307,12 +307,48 @@ function getInlineAttachmentsPayload() {
   return attachments;
 }
 
+function inferAutoSubject(modulesMap = {}, filesList = []) {
+  const manualSubject = el.subject.value.trim();
+  if (manualSubject) return manualSubject;
+
+  const summaryData = modulesMap.summary;
+  if (summaryData && typeof summaryData === 'object') {
+    if (Array.isArray(summaryData.concepts) && summaryData.concepts[0]?.title) {
+      const firstConcept = String(summaryData.concepts[0].title).trim();
+      if (firstConcept.length >= 3) return firstConcept.slice(0, 70);
+    }
+    if (typeof summaryData.generalSummary === 'string' && summaryData.generalSummary.trim()) {
+      const cleaned = summaryData.generalSummary
+        .replace(/^(el documento|este material|se presenta|aborda|explica)\s+/i, '')
+        .split(/[.;:]/)[0]
+        .trim();
+      if (cleaned) return cleaned.slice(0, 75);
+    }
+  }
+
+  const formulasData = Array.isArray(modulesMap.formulas)
+    ? modulesMap.formulas
+    : (modulesMap.formulas?.formulas || []);
+  if (formulasData[0]?.name) {
+    return String(formulasData[0].name).trim().slice(0, 75);
+  }
+
+  if (filesList[0]?.name) {
+    return String(filesList[0].name).replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ').trim().slice(0, 75);
+  }
+
+  return 'Tema generado con IA';
+}
+
 async function generateAllModulesSequential() {
   const combinedText = getCombinedStudyText();
   const inlineAttachments = getInlineAttachmentsPayload();
   const apiKey = (localStorage.getItem('studyline_gemini_key') || el.apiKeyInput.value).trim();
   const preferredModel = el.modelSelect.value.trim() || 'gemini-3.5-flash-lite';
-  const subject = el.subject.value.trim() || 'Materia sin título';
+  const rawSubjectInput = el.subject.value.trim();
+  const initialSubject = rawSubjectInput || (uploadedFilesList[0]?.name
+    ? String(uploadedFilesList[0].name).replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ').trim().slice(0, 75)
+    : 'Generando título...');
   const goal = el.goal.value.trim() || 'Estudio general';
   const depth = el.depthSelect.value;
 
@@ -325,7 +361,7 @@ async function generateAllModulesSequential() {
   cachedModulesData = {};
   currentGeneratedData = null;
 
-  renderSkeletonLoading(subject, goal);
+  renderSkeletonLoading(initialSubject, goal);
 
   const modules = [
     { key: 'summary', name: 'Resumen y Conceptos' },
@@ -335,35 +371,61 @@ async function generateAllModulesSequential() {
     { key: 'oral', name: 'Examen Oral' }
   ];
 
-  try {
-    for (let i = 0; i < modules.length; i++) {
-      const mod = modules[i];
-      const data = await fetchWithModelFallback(combinedText, inlineAttachments, subject, goal, depth, mod.key, apiKey, preferredModel);
+  const failedModules = [];
+
+  for (let i = 0; i < modules.length; i++) {
+    const mod = modules[i];
+    try {
+      const data = await fetchWithModelFallback(combinedText, inlineAttachments, initialSubject, goal, depth, mod.key, apiKey, preferredModel);
       if (data !== null && data !== undefined) {
         cachedModulesData[mod.key] = data;
       } else {
-        throw new Error(`No se pudo generar el módulo ${mod.name}`);
+        failedModules.push(mod.name);
       }
-      await sleep(400);
+    } catch (err) {
+      failedModules.push(`${mod.name} (${err.message})`);
+      if (mod.key === 'formulas') {
+        cachedModulesData.formulas = [];
+      }
     }
+    await sleep(400);
+  }
 
-    currentGeneratedData = {
-      subject,
-      goal,
-      moduleType: currentModule,
-      depth,
-      data: cachedModulesData[currentModule] !== undefined ? cachedModulesData[currentModule] : cachedModulesData['summary']
-    };
-
-    el.topTopicSubtitle.textContent = subject;
-    el.saveTopicBtn.disabled = false;
-    el.saveTopicBtn.style.opacity = '1';
-
-    renderResult(currentModule, cachedModulesData[currentModule] !== undefined ? cachedModulesData[currentModule] : cachedModulesData['summary']);
-    hideStatus();
-  } catch (err) {
+  if (Object.keys(cachedModulesData).length === 0) {
     el.resultCard.hidden = true;
-    showStatus(`Error en la generación: ${err.message}`, 'error', false);
+    showStatus(`Error en la generación: ${failedModules.join(' | ')}`, 'error', false);
+    setControlsDisabled(false);
+    return;
+  }
+
+  const finalSubject = inferAutoSubject(cachedModulesData, uploadedFilesList);
+  if (!el.subject.value.trim()) {
+    el.subject.value = finalSubject;
+  }
+
+  const initialData = cachedModulesData[currentModule] !== undefined
+    ? cachedModulesData[currentModule]
+    : (cachedModulesData['summary'] ?? cachedModulesData['formulas']);
+
+  currentGeneratedData = {
+    subject: finalSubject,
+    goal,
+    moduleType: currentModule,
+    depth,
+    data: initialData
+  };
+
+  el.topTopicSubtitle.textContent = finalSubject;
+  el.bannerSubject.textContent = finalSubject;
+  el.saveTopicBtn.disabled = false;
+  el.saveTopicBtn.style.opacity = '1';
+
+  renderResult(currentModule, initialData);
+
+  if (failedModules.length > 0) {
+    showStatus(`Generado con avisos en: ${failedModules.join(' | ')}`, 'warning', false);
+  } else {
+    hideStatus();
   }
 
   setControlsDisabled(false);
@@ -372,9 +434,32 @@ async function generateAllModulesSequential() {
 async function processModuleRequest(moduleType) {
   if (cachedModulesData[moduleType] !== undefined) {
     renderResult(moduleType, cachedModulesData[moduleType]);
-  } else {
-    await generateAllModulesSequential();
+    return;
   }
+
+  const combinedText = getCombinedStudyText();
+  const inlineAttachments = getInlineAttachmentsPayload();
+  const apiKey = (localStorage.getItem('studyline_gemini_key') || el.apiKeyInput.value).trim();
+  const preferredModel = el.modelSelect.value.trim() || 'gemini-3.5-flash-lite';
+  const subject = inferAutoSubject(cachedModulesData, uploadedFilesList);
+  const goal = el.goal.value.trim() || 'Estudio general';
+  const depth = el.depthSelect.value;
+
+  if (!apiKey || (!combinedText && inlineAttachments.length === 0)) {
+    return;
+  }
+
+  setControlsDisabled(true);
+  try {
+    const data = await fetchWithModelFallback(combinedText, inlineAttachments, subject, goal, depth, moduleType, apiKey, preferredModel);
+    cachedModulesData[moduleType] = data;
+    el.resultCard.hidden = false;
+    renderResult(moduleType, data);
+    hideStatus();
+  } catch (err) {
+    showStatus(`No se pudo cargar ${moduleType}: ${err.message}`, 'error', false);
+  }
+  setControlsDisabled(false);
 }
 
 function setControlsDisabled(disabled) {
@@ -576,7 +661,52 @@ el.imageFiles.addEventListener('change', (e) => {
 
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
-async function fetchModuleFromGemini(text, inlineAttachments, subject, goal, depth, moduleType, apiKey, model, timeoutMs = 28000) {
+// Limpia notación LaTeX o bloques de código en texto plano
+function sanitizeFormulaText(str = '') {
+  return String(str)
+    .replace(/```[a-z]*\n?/gi, '')
+    .replace(/```/g, '')
+    .replace(/\$\$/g, '')
+    .replace(/\$/g, '')
+    .replace(/\\text\{([^}]*)\}/g, '$1')
+    .replace(/\\mathrm\{([^}]*)\}/g, '$1')
+    .replace(/\\sqrt\{([^}]*)\}/g, '√($1)')
+    .replace(/\\frac\{([^}]*)\}\{([^}]*)\}/g, '($1) / ($2)')
+    .replace(/\\cdot/g, '·')
+    .replace(/\\times/g, '×')
+    .replace(/\\div/g, '÷')
+    .replace(/\\neq/g, '≠')
+    .replace(/\\approx/g, '≈')
+    .replace(/\\leq/g, '≤')
+    .replace(/\\geq/g, '≥')
+    .replace(/\\Delta/g, 'Δ')
+    .replace(/\\delta/g, 'δ')
+    .replace(/\\pi/g, 'π')
+    .replace(/\\theta/g, 'θ')
+    .replace(/\\alpha/g, 'α')
+    .replace(/\\beta/g, 'β')
+    .replace(/\\sum/g, '∑')
+    .replace(/\\int/g, '∫')
+    .trim();
+}
+
+// Convierte subíndices (_x, _(x)) y exponentes (^2, ^(x)) a HTML limpio (<sub> y <sup>)
+function formatFormulaHtml(str = '') {
+  const clean = sanitizeFormulaText(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+
+  return clean
+    .replace(/\^\{([^}]+)\}/g, '<sup>$1</sup>')
+    .replace(/\^\(([^)]+)\)/g, '<sup>$1</sup>')
+    .replace(/\^([a-zA-Z0-9]+)/g, '<sup>$1</sup>')
+    .replace(/_\{([^}]+)\}/g, '<sub>$1</sub>')
+    .replace(/_\(([^)]+)\)/g, '<sub>$1</sub>')
+    .replace(/_([a-zA-Z0-9,]+)/g, '<sub>$1</sub>');
+}
+
+async function fetchModuleFromGemini(text, inlineAttachments, subject, goal, depth, moduleType, apiKey, model, timeoutMs = 35000) {
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
 
   const depthLimits = {
@@ -586,14 +716,15 @@ async function fetchModuleFromGemini(text, inlineAttachments, subject, goal, dep
   };
 
   const limits = depthLimits[depth] || depthLimits.medio;
-  const formulaInstruction = 'Si hay fórmulas, ecuaciones o expresiones matemáticas/técnicas en las diapositivas, imágenes o apuntes, transcríbelas con claridad.';
+  const formulaInstruction =
+    'Escribe TODAS las fórmulas de forma fiel al documento usando símbolos matemáticos estándar (², ³, √, ×, ÷, ·, =, ≠, ≈, Δ, δ, π, θ, α, β, ∑, ∫, ṁ, Q̇, Ẇ). Conserva los nombres de subíndices tal como aparecen en el material (por ejemplo: _entreada,masa, _mi, _e, _i) y usa ^ para exponentes (por ejemplo: v_i^2 / 2). Cuida siempre la ortografía y acentuación en español. PROHIBIDO usar sintaxis LaTeX (nada de \\frac, \\sqrt, \\text, \\left, \\right ni signos $ o $$) y PROHIBIDO usar formato de código.';
 
   const prompts = {
     summary: `Genera un análisis completo sobre "${subject}" (Objetivo: ${goal}). ${formulaInstruction} Devuelve ÚNICAMENTE un objeto JSON válido con este formato estricto: {"generalSummary": "Un párrafo completo y detallado explicando el resumen general del tema y su contexto principal.", "concepts": [{"title": "Nombre del Concepto", "desc": "Descripción detallada", "relevance": "Por qué es importante"}], con exactamente ${limits.summary} conceptos clave. Sin texto adicional ni formato markdown extra.`,
-    formulas: `Analiza exhaustivamente el material de estudio, imágenes y diapositivas de "${subject}". Extrae ÚNICAMENTE las fórmulas matemáticas, físicas, químicas, financieras o expresiones técnicas formales que aparezcan en el documento. Si el documento NO contiene ninguna fórmula o ecuación, devuelve ÚNICAMENTE un array JSON vacío: []. Si SÍ hay fórmulas, devuelve ÚNICAMENTE un array JSON válido con este formato estricto: [{"name": "Nombre de la fórmula", "formula": "Expresión exacta de la fórmula", "explanation": "Explicación clara de para qué sirve y cómo se aplica", "variables": "Significado de cada variable que compone la fórmula"}]. Sin texto adicional ni markdown.`,
+    formulas: `Analiza exhaustivamente el material de estudio, imágenes y diapositivas de "${subject}". Extrae ÚNICAMENTE las fórmulas matemáticas, físicas, químicas, financieras o expresiones técnicas formales que aparezcan en el documento, respetando tal cual la notación y subíndices del original. ${formulaInstruction} Si el documento NO contiene ninguna fórmula o ecuación, devuelve ÚNICAMENTE un array JSON vacío: []. Si SÍ hay fórmulas, devuelve ÚNICAMENTE un array JSON válido con este formato estricto: [{"name": "Nombre exacto de la fórmula", "formula": "Expresión fiel al documento", "explanation": "Explicación profunda y paso a paso de qué representa físicamente o matemáticamente cada término de la ecuación, cómo se relacionan entre sí y por qué se formula así", "whenToUse": "En qué situaciones, problemas o condiciones específicas se aplica esta fórmula (por ejemplo: sistemas abiertos, flujo estacionario, régimen transitorio, etc.)", "variables": [{"symbol": "Símbolo exacto con subíndices (ej. E_entreada,masa)", "meaning": "Qué representa", "units": "Unidades típicas en el SI o sistema correspondiente (ej. kJ, m/s, kg)"}], "exampleTip": "Ejemplo breve de aplicación o consejo clave para evitar errores al despejarla o sustituir valores"}]. Sin texto adicional ni markdown.`,
     cards: `Genera ${limits.cards} tarjetas de estudio detalladas para "${subject}". ${formulaInstruction} Devuelve ÚNICAMENTE un array JSON válido de objetos: [{"front": "Pregunta, Concepto o Fórmula", "back": "Respuesta, Definición o Explicación"}]. Sin texto adicional.`,
-    quiz: `Genera ${limits.quiz} preguntas completas de opción múltiple sobre "${subject}" (incluyendo aplicación de fórmulas si aparecen en el material). Devuelve ÚNICAMENTE un array JSON válido de objetos: [{"id": 0, "question": "Pregunta", "options": ["Opción A", "Opción B", "Opción C", "Opción D"], "answer": "Opción exacta"}]. Sin texto adicional.`,
-    oral: `Genera ${limits.oral} preguntas abiertas profundas para examen oral sobre "${subject}" (incluyendo interpretación o uso de fórmulas si aparecen en el material). Devuelve ÚNICAMENTE un array JSON válido de objetos con este formato estricto: [{"id": 0, "question": "Pregunta detallada", "keyPoints": ["Punto clave 1", "Punto clave 2", "Punto clave 3"], "keywords": ["palabra1", "palabra2"]}]. Sin texto adicional.`
+    quiz: `Genera ${limits.quiz} preguntas completas de opción múltiple sobre "${subject}". ${formulaInstruction} Devuelve ÚNICAMENTE un array JSON válido de objetos: [{"id": 0, "question": "Pregunta", "options": ["Opción A", "Opción B", "Opción C", "Opción D"], "answer": "Opción exacta"}]. Sin texto adicional.`,
+    oral: `Genera ${limits.oral} preguntas abiertas profundas para examen oral sobre "${subject}". ${formulaInstruction} Devuelve ÚNICAMENTE un array JSON válido de objetos con este formato estricto: [{"id": 0, "question": "Pregunta detallada", "keyPoints": ["Punto clave 1", "Punto clave 2", "Punto clave 3"], "keywords": ["palabra1", "palabra2"]}]. Sin texto adicional.`
   };
 
   const promptText = `${prompts[moduleType]}\n\nMaterial de estudio:\n${text.slice(0, 28000)}`;
@@ -612,7 +743,7 @@ async function fetchModuleFromGemini(text, inlineAttachments, subject, goal, dep
       signal: controller.signal,
       body: JSON.stringify({
         contents: [{ parts: contentParts }],
-        generationConfig: { response_mime_type: "application/json", maxOutputTokens: 4096, temperature: 0.2 }
+        generationConfig: { response_mime_type: "application/json", maxOutputTokens: 8192, temperature: 0.2 }
       })
     });
 
@@ -632,7 +763,7 @@ async function fetchModuleFromGemini(text, inlineAttachments, subject, goal, dep
     return JSON.parse(rawText);
   } catch (err) {
     clearTimeout(timer);
-    if (err.name === 'AbortError') throw new Error('Tiempo agotado (28s)');
+    if (err.name === 'AbortError') throw new Error('Tiempo agotado (35s)');
     throw err;
   }
 }
@@ -731,10 +862,35 @@ async function renderResult(type, data) {
 
     let html = `<div class="formulas-list">`;
     formulasList.forEach((f, idx) => {
-      const name = f.name || `Fórmula ${idx + 1}`;
-      const expr = f.formula || '';
-      const explanation = f.explanation || '';
-      const variables = f.variables || '';
+      const name = sanitizeFormulaText(f.name || `Fórmula ${idx + 1}`);
+      const exprHtml = formatFormulaHtml(f.formula || '');
+      const explanation = formatFormulaHtml(f.explanation || '');
+      const whenToUse = formatFormulaHtml(f.whenToUse || '');
+      const exampleTip = formatFormulaHtml(f.exampleTip || '');
+
+      let variablesHtml = '';
+      if (Array.isArray(f.variables) && f.variables.length > 0) {
+        variablesHtml = `
+          <div class="formula-variables-box">
+            <div class="formula-section-label">📌 Desglose de Variables y Unidades</div>
+            <div class="formula-vars-grid">
+              ${f.variables.map(v => `
+                <div class="formula-var-item">
+                  <span class="formula-var-symbol">${formatFormulaHtml(v.symbol || '')}</span>
+                  <span class="formula-var-meaning">${formatFormulaHtml(v.meaning || '')}</span>
+                  ${v.units ? `<span class="formula-var-units">[${sanitizeFormulaText(v.units)}]</span>` : ''}
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        `;
+      } else if (typeof f.variables === 'string' && f.variables.trim()) {
+        variablesHtml = `
+          <div class="formula-variables">
+            <strong>Variables:</strong> ${formatFormulaHtml(f.variables)}
+          </div>
+        `;
+      }
 
       html += `
         <div class="formula-card">
@@ -742,9 +898,28 @@ async function renderResult(type, data) {
             <div class="formula-name">${name}</div>
             <span class="formula-badge">Fórmula ${idx + 1}</span>
           </div>
-          <div class="formula-expression-box">${expr}</div>
-          <div class="formula-explanation">${explanation}</div>
-          ${variables ? `<div class="formula-variables"><strong>Variables:</strong> ${variables}</div>` : ''}
+
+          <div class="formula-expression-box">${exprHtml}</div>
+
+          <div class="formula-detail-block">
+            <div class="formula-section-label">📖 Explicación Detallada</div>
+            <p class="formula-explanation">${explanation}</p>
+          </div>
+
+          ${whenToUse ? `
+            <div class="formula-when-box">
+              <div class="formula-section-label">🎯 ¿Cuándo y cómo se aplica?</div>
+              <p>${whenToUse}</p>
+            </div>
+          ` : ''}
+
+          ${variablesHtml}
+
+          ${exampleTip ? `
+            <div class="formula-tip-box">
+              <strong>💡 Consejo de estudio / aplicación:</strong> ${exampleTip}
+            </div>
+          ` : ''}
         </div>
       `;
     });
@@ -772,12 +947,12 @@ async function renderResult(type, data) {
             <div class="fc-card-inner">
               <div class="fc-card-front">
                 <span class="fc-badge fc-badge-front">Pregunta / Concepto</span>
-                <div class="fc-main-text">${c.front}</div>
+                <div class="fc-main-text">${formatFormulaHtml(c.front)}</div>
                 <span class="fc-hint-flip">Toca para ver respuesta</span>
               </div>
               <div class="fc-card-back">
                 <span class="fc-badge fc-badge-back">Respuesta Correcta</span>
-                <div class="fc-main-text">${c.back}</div>
+                <div class="fc-main-text">${formatFormulaHtml(c.back)}</div>
                 <span class="fc-hint-flip">Toca para volver</span>
               </div>
             </div>
@@ -820,7 +995,7 @@ async function renderResult(type, data) {
       html += `
         <div class="quiz-question-card" id="qCard-${i}">
           <span class="quiz-q-tag">Pregunta ${i + 1} de ${data.length}</span>
-          <p class="quiz-q-title">${i + 1}. ${q.question}</p>
+          <p class="quiz-q-title">${i + 1}. ${formatFormulaHtml(q.question)}</p>
       `;
       q.options.forEach((opt, optIdx) => {
         const letter = letters[optIdx] || String.fromCharCode(65 + optIdx);
@@ -828,7 +1003,7 @@ async function renderResult(type, data) {
           <label class="quiz-option-label" id="label-q${i}-${optIdx}">
             <input type="radio" name="q${i}" value="${opt}" data-qid="${i}" data-correct="${encodeURIComponent(q.answer)}">
             <div class="quiz-letter-badge">${letter}</div>
-            <span>${opt}</span>
+            <span>${formatFormulaHtml(opt)}</span>
           </label>
         `;
       });
@@ -880,7 +1055,7 @@ async function renderResult(type, data) {
               r.closest('.quiz-option-label').style.borderColor = 'var(--success)';
             }
           });
-          feedbackBox.innerHTML = `<span style="color: var(--danger);">❌ Respuesta correcta: <strong>${correctVal}</strong></span>`;
+          feedbackBox.innerHTML = `<span style="color: var(--danger);">❌ Respuesta correcta: <strong>${formatFormulaHtml(correctVal)}</strong></span>`;
         }
         feedbackBox.hidden = false;
       });
@@ -906,12 +1081,12 @@ async function renderResult(type, data) {
             <button id="speakQuestionBtn" style="background:transparent; border:none; color:var(--text-muted); cursor:pointer; font-size:1rem;" title="Escuchar">🔊</button>
           </div>
 
-          <h2 class="oral-question-title">${q.question}</h2>
+          <h2 class="oral-question-title">${formatFormulaHtml(q.question)}</h2>
 
           <div class="oral-points-box">
             <div class="oral-points-title">✦ Puntos clave esperados:</div>
             <ul class="oral-points-list">
-              ${(q.keyPoints || q.keywords || []).map(point => `<li>${point}</li>`).join('')}
+              ${(q.keyPoints || q.keywords || []).map(point => `<li>${formatFormulaHtml(point)}</li>`).join('')}
             </ul>
           </div>
 
@@ -987,7 +1162,7 @@ async function renderResult(type, data) {
             <ul style="margin-top: 4px; padding-left: 16px; font-size: 0.8rem;">
               ${points.map(p => {
                 const found = matchedPoints.includes(p);
-                return `<li style="color: ${found ? 'var(--success)' : 'var(--warning)'};">${found ? '✓' : '✗'} ${p}</li>`;
+                return `<li style="color: ${found ? 'var(--success)' : 'var(--warning)'};">${found ? '✓' : '✗'} ${formatFormulaHtml(p)}</li>`;
               }).join('')}
             </ul>
           </div>
@@ -1019,7 +1194,7 @@ el.saveTopicBtn.addEventListener('click', () => {
     topics = [];
   }
 
-  const baseSubject = currentGeneratedData?.subject || el.subject.value.trim() || 'Materia sin título';
+  const baseSubject = currentGeneratedData?.subject || inferAutoSubject(cachedModulesData, uploadedFilesList);
   const baseGoal = currentGeneratedData?.goal || el.goal.value.trim() || 'Estudio general';
   const baseDepth = currentGeneratedData?.depth || el.depthSelect.value;
   const activeData = cachedModulesData[currentModule] !== undefined ? cachedModulesData[currentModule] : (cachedModulesData['summary'] || currentGeneratedData?.data);
@@ -1122,6 +1297,7 @@ window.loadTopic = (id) => {
     renderFilePreviews();
   }
 
+  el.subject.value = t.subject;
   el.topTopicSubtitle.textContent = t.subject;
   el.bannerSubject.textContent = t.subject;
   el.bannerGoal.textContent = `Objetivo: ${t.goal || 'Estudio'}`;

@@ -46,7 +46,7 @@ body {
 }
 
 /* =========================================
-   FONDO DE PAISAJES ANIMADO
+   FONDO DE PAISAJES ANIMADO (100% NÍTIDO)
 ========================================= */
 .landscape-backdrop {
   position: fixed;
@@ -386,14 +386,30 @@ textarea { resize: vertical; margin-bottom: 14px; }
   background: var(--panel-bg);
   border: 1px solid var(--panel-border);
   border-radius: 10px;
-  padding: 14px 16px;
-  font-family: "SF Mono", "Fira Code", Consolas, monospace;
-  font-size: 1.08rem;
+  padding: 16px 18px;
+  font-family: "Cambria Math", "Times New Roman", Georgia, serif;
+  font-size: 1.22rem;
   font-weight: 700;
   color: var(--success);
   overflow-x: auto;
   text-align: center;
-  letter-spacing: 0.02em;
+  letter-spacing: 0.01em;
+}
+
+.formula-expression-box sub,
+.formula-expression-box sup {
+  font-size: 0.72em;
+  line-height: 0;
+  position: relative;
+  vertical-align: baseline;
+}
+
+.formula-expression-box sup {
+  top: -0.45em;
+}
+
+.formula-expression-box sub {
+  bottom: -0.22em;
 }
 
 .formula-explanation {
@@ -570,3 +586,96 @@ textarea { resize: vertical; margin-bottom: 14px; }
   gap: 14px;
 }
 .skeleton-card { height: 150px; width: 100%; }
+/* Secciones detalladas dentro de cada tarjeta de fórmula */
+.formula-detail-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.formula-section-label {
+  font-size: 0.78rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--primary);
+}
+
+.formula-when-box {
+  background: rgba(16, 185, 129, 0.07);
+  border: 1px solid rgba(16, 185, 129, 0.22);
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.formula-when-box p {
+  font-size: 0.87rem;
+  color: var(--text-main);
+  line-height: 1.55;
+}
+
+.formula-variables-box {
+  background: rgba(99, 102, 241, 0.06);
+  border: 1px solid rgba(99, 102, 241, 0.2);
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.formula-vars-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 8px;
+}
+
+.formula-var-item {
+  background: var(--panel-bg);
+  border: 1px solid var(--panel-border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 0.83rem;
+}
+
+.formula-var-symbol {
+  font-family: "Cambria Math", "Times New Roman", Georgia, serif;
+  font-weight: 800;
+  font-size: 0.96rem;
+  color: var(--success);
+}
+
+.formula-var-meaning {
+  color: var(--text-main);
+  flex: 1;
+}
+
+.formula-var-units {
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--text-muted);
+  background: var(--input-bg);
+  padding: 2px 6px;
+  border-radius: 5px;
+}
+
+.formula-tip-box {
+  background: rgba(245, 158, 11, 0.08);
+  border: 1px solid rgba(245, 158, 11, 0.25);
+  border-radius: 10px;
+  padding: 10px 14px;
+  font-size: 0.84rem;
+  color: var(--text-main);
+  line-height: 1.5;
+}
+
+.formula-tip-box strong {
+  color: var(--warning);
+}
