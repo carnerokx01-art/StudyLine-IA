@@ -6,9 +6,17 @@
   <title>Studyline IA — Dashboard</title>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+
+  <!-- Fondo de Paisajes con Animación de Transición -->
+  <div id="landscapeBackdrop" class="landscape-backdrop" aria-hidden="true">
+    <img id="landscapeBgA" class="landscape-layer active" alt="">
+    <img id="landscapeBgB" class="landscape-layer" alt="">
+    <div class="landscape-scrim"></div>
+  </div>
 
   <!-- Header Superior Estilo Render & Apple Toolbar -->
   <header class="render-header">
@@ -24,13 +32,14 @@
 
       <div class="render-nav-center">
         <button class="nav-tab-btn active" data-module="summary">Resumen</button>
+        <button class="nav-tab-btn" data-module="formulas">Fórmulas</button>
         <button class="nav-tab-btn" data-module="cards">Tarjetas</button>
         <button class="nav-tab-btn" data-module="quiz">Cuestionario</button>
         <button class="nav-tab-btn" data-module="oral">Examen Oral</button>
       </div>
 
       <div class="render-header-actions">
-        <button class="secret-vlss-btn" id="secretVlssBtn" title="Modo Concentración"> VLSS55</button>
+        <button class="secret-vlss-btn" id="secretVlssBtn" title="Modo Concentración">⚡ VLSS55</button>
         <button class="icon-action-btn" id="themeToggleBtn" title="Cambiar tema">🌙</button>
       </div>
     </div>
@@ -91,13 +100,13 @@
           </select>
         </div>
         
-        <textarea id="text" rows="4" placeholder="Pega aquí tus apuntes, temas o resumen de estudio…"></textarea>
+        <textarea id="text" rows="4" placeholder="Escribe notas adicionales aquí (opcional si ya subiste archivos)…"></textarea>
         
         <div class="form-actions-row">
           <div class="file-upload-group">
             <label class="render-file-btn">
-              📁 Subir Documento (PDF, Docx)
-              <input id="files" type="file" multiple accept=".pdf,.txt,.md,.docx" hidden>
+              📁 Subir Documento / Diapositivas
+              <input id="files" type="file" multiple accept=".pdf,.txt,.md,.docx,.pptx" hidden>
             </label>
             <label class="render-file-btn">
               🖼️ Subir Imágenes

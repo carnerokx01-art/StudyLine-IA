@@ -7,9 +7,68 @@ let cachedModulesData = {};
 let uploadedFilesList = [];
 let lastSuccessfulModel = null;
 
+/* =========================================
+   PAISAJES DE DÍA (CLARO) Y NOCHE/ATARDECER (OSCURO)
+========================================= */
+const DAY_LANDSCAPES = [
+  'https://images.unsplash.com/photo-1506744038136-46273834b3fb?auto=format&fit=crop&w=2560&q=95',
+  'https://images.unsplash.com/photo-1464822759023-fed622ff2c3b?auto=format&fit=crop&w=2560&q=95',
+  'https://images.unsplash.com/photo-1501785888041-af3ef285b470?auto=format&fit=crop&w=2560&q=95',
+  'https://images.unsplash.com/photo-1470071459604-3b5ec3a7fe05?auto=format&fit=crop&w=2560&q=95',
+  'https://images.unsplash.com/photo-1433086966358-54859d0ed716?auto=format&fit=crop&w=2560&q=95',
+  'https://images.unsplash.com/photo-1500530855697-b586d89ba3ee?auto=format&fit=crop&w=2560&q=95'
+];
+
+const NIGHT_AND_SUNSET_LANDSCAPES = [
+  'https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&w=2560&q=95',
+  'https://images.unsplash.com/photo-1495616880078-8662c0c45882?auto=format&fit=crop&w=2560&q=95',
+  'https://images.unsplash.com/photo-1519681393784-d120267933ba?auto=format&fit=crop&w=2560&q=95',
+  'https://images.unsplash.com/photo-1534088568595-a066f410bcda?auto=format&fit=crop&w=2560&q=95',
+  'https://images.unsplash.com/photo-1472214103451-9374bd1c798e?auto=format&fit=crop&w=2560&q=95',
+  'https://images.unsplash.com/photo-1504608524841-42fe6f032b4b?auto=format&fit=crop&w=2560&q=95'
+];
+
+const bgLayerA = document.getElementById('landscapeBgA');
+const bgLayerB = document.getElementById('landscapeBgB');
+let activeBgLayer = bgLayerA;
+let lastPickedUrl = { day: null, night: null };
+
+function pickDistinctLandscape(isLightTheme) {
+  const pool = isLightTheme ? DAY_LANDSCAPES : NIGHT_AND_SUNSET_LANDSCAPES;
+  const key = isLightTheme ? 'day' : 'night';
+  const candidates = pool.filter(url => url !== lastPickedUrl[key]);
+  const chosen = candidates[Math.floor(Math.random() * candidates.length)] || pool[0];
+  lastPickedUrl[key] = chosen;
+  return chosen;
+}
+
+function transitionLandscapeBackground(isLightTheme) {
+  if (!bgLayerA || !bgLayerB) return;
+  const nextUrl = pickDistinctLandscape(isLightTheme);
+  const incomingLayer = activeBgLayer === bgLayerA ? bgLayerB : bgLayerA;
+  const outgoingLayer = activeBgLayer;
+
+  const preloader = new Image();
+  preloader.onload = () => {
+    incomingLayer.src = nextUrl;
+    requestAnimationFrame(() => {
+      incomingLayer.classList.add('active');
+      outgoingLayer.classList.remove('active');
+      activeBgLayer = incomingLayer;
+    });
+  };
+  preloader.onerror = () => {
+    incomingLayer.src = nextUrl;
+    incomingLayer.classList.add('active');
+    outgoingLayer.classList.remove('active');
+    activeBgLayer = incomingLayer;
+  };
+  preloader.src = nextUrl;
+}
+
 const themeToggleBtn = document.getElementById('themeToggleBtn');
 
-function applyTheme(isDark) {
+function applyTheme(isDark, animateBg = true) {
   if (isDark) {
     document.documentElement.removeAttribute('data-theme');
     themeToggleBtn.textContent = '🌙';
@@ -17,21 +76,27 @@ function applyTheme(isDark) {
     document.documentElement.setAttribute('data-theme', 'light');
     themeToggleBtn.textContent = '☀️';
   }
+
+  if (animateBg) {
+    transitionLandscapeBackground(!isDark);
+  } else if (bgLayerA) {
+    const initialUrl = pickDistinctLandscape(!isDark);
+    bgLayerA.src = initialUrl;
+    bgLayerA.classList.add('active');
+    activeBgLayer = bgLayerA;
+  }
 }
 
 function initTheme() {
   const manualPref = localStorage.getItem('studyline_theme');
-  if (manualPref !== null) {
-    applyTheme(manualPref === 'dark');
-  } else {
-    applyTheme(true);
-  }
+  const isDark = manualPref !== null ? (manualPref === 'dark') : true;
+  applyTheme(isDark, false);
 }
 
 themeToggleBtn.addEventListener('click', () => {
   const isCurrentlyLight = document.documentElement.hasAttribute('data-theme');
   const newDarkState = isCurrentlyLight;
-  applyTheme(newDarkState);
+  applyTheme(newDarkState, true);
   localStorage.setItem('studyline_theme', newDarkState ? 'dark' : 'light');
 });
 
@@ -145,9 +210,6 @@ function hideStatus() {
   el.status.style.display = 'none';
 }
 
-/* =========================================
-   RENDERIZADO DE SKELETON AL GENERAR
-========================================= */
 function renderSkeletonLoading(subject, goal) {
   el.resultTitle.textContent = 'Generando Material de Estudio...';
   el.bannerSubject.textContent = subject;
@@ -183,7 +245,7 @@ el.navTabBtns.forEach(btn => {
     btn.classList.add('active');
     currentModule = btn.dataset.module;
 
-    if (cachedModulesData[currentModule]) {
+    if (cachedModulesData[currentModule] !== undefined) {
       renderResult(currentModule, cachedModulesData[currentModule]);
     } else {
       processModuleRequest(currentModule);
@@ -195,7 +257,7 @@ el.genBtn.addEventListener('click', async () => {
   await generateAllModulesSequential();
 });
 
-async function fetchWithModelFallback(text, images, subject, goal, depth, modKey, apiKey, initialModel) {
+async function fetchWithModelFallback(text, inlineAttachments, subject, goal, depth, modKey, apiKey, initialModel) {
   const preferred = el.modelSelect.value.trim();
   const pool = [lastSuccessfulModel, preferred, 'gemini-3.5-flash-lite', initialModel, ...availableModels, 'gemini-1.5-flash', 'gemini-1.5-pro'];
   const modelsToTry = [...new Set(pool.filter(m => m))];
@@ -206,8 +268,8 @@ async function fetchWithModelFallback(text, images, subject, goal, depth, modKey
     for (let attempt = 1; attempt <= 2; attempt++) {
       try {
         showStatus(`Procesando [${modKey.toUpperCase()}] con ${mTry}...`, 'info', true);
-        const data = await fetchModuleFromGemini(text, images, subject, goal, depth, modKey, apiKey, mTry, 25000);
-        if (data) {
+        const data = await fetchModuleFromGemini(text, inlineAttachments, subject, goal, depth, modKey, apiKey, mTry, 28000);
+        if (data !== null && data !== undefined) {
           lastSuccessfulModel = mTry;
           return data;
         }
@@ -225,28 +287,49 @@ async function fetchWithModelFallback(text, images, subject, goal, depth, modKey
   throw lastErr || new Error('Todos los modelos fallaron o alcanzaron su límite.');
 }
 
+function getCombinedStudyText() {
+  const manualNotes = el.text.value.trim();
+  const docTexts = uploadedFilesList
+    .filter(f => f.type === 'doc' && f.extractedText)
+    .map(f => `[Archivo: ${f.name}]\n${f.extractedText}`)
+    .join('\n\n');
+
+  return [manualNotes, docTexts].filter(Boolean).join('\n\n---\n\n');
+}
+
+function getInlineAttachmentsPayload() {
+  const attachments = [];
+  uploadedFilesList.forEach(f => {
+    if (f.payload) {
+      attachments.push(f.payload);
+    }
+  });
+  return attachments;
+}
+
 async function generateAllModulesSequential() {
-  const text = el.text.value.trim();
+  const combinedText = getCombinedStudyText();
+  const inlineAttachments = getInlineAttachmentsPayload();
   const apiKey = (localStorage.getItem('studyline_gemini_key') || el.apiKeyInput.value).trim();
   const preferredModel = el.modelSelect.value.trim() || 'gemini-3.5-flash-lite';
   const subject = el.subject.value.trim() || 'Materia sin título';
   const goal = el.goal.value.trim() || 'Estudio general';
   const depth = el.depthSelect.value;
 
-  const imagesPayload = uploadedFilesList.filter(f => f.type === 'image').map(f => f.payload);
-
   if (!apiKey) return showStatus('Falta la Gemini API Key.', 'error', false);
-  if (!text && imagesPayload.length === 0) return showStatus('Escribe texto, sube un documento o añade imágenes.', 'error', false);
+  if (!combinedText && inlineAttachments.length === 0) {
+    return showStatus('Escribe apuntes, sube un documento/diapositivas o añade imágenes.', 'error', false);
+  }
 
   setControlsDisabled(true);
   cachedModulesData = {};
   currentGeneratedData = null;
 
-  // Mostramos el Skeleton inmediatamente al iniciar la generación
   renderSkeletonLoading(subject, goal);
 
   const modules = [
     { key: 'summary', name: 'Resumen y Conceptos' },
+    { key: 'formulas', name: 'Fórmulas' },
     { key: 'cards', name: 'Tarjetas' },
     { key: 'quiz', name: 'Cuestionario' },
     { key: 'oral', name: 'Examen Oral' }
@@ -255,8 +338,8 @@ async function generateAllModulesSequential() {
   try {
     for (let i = 0; i < modules.length; i++) {
       const mod = modules[i];
-      const data = await fetchWithModelFallback(text, imagesPayload, subject, goal, depth, mod.key, apiKey, preferredModel);
-      if (data) {
+      const data = await fetchWithModelFallback(combinedText, inlineAttachments, subject, goal, depth, mod.key, apiKey, preferredModel);
+      if (data !== null && data !== undefined) {
         cachedModulesData[mod.key] = data;
       } else {
         throw new Error(`No se pudo generar el módulo ${mod.name}`);
@@ -269,14 +352,14 @@ async function generateAllModulesSequential() {
       goal,
       moduleType: currentModule,
       depth,
-      data: cachedModulesData[currentModule] || cachedModulesData['summary']
+      data: cachedModulesData[currentModule] !== undefined ? cachedModulesData[currentModule] : cachedModulesData['summary']
     };
 
     el.topTopicSubtitle.textContent = subject;
     el.saveTopicBtn.disabled = false;
     el.saveTopicBtn.style.opacity = '1';
 
-    renderResult(currentModule, cachedModulesData[currentModule] || cachedModulesData['summary']);
+    renderResult(currentModule, cachedModulesData[currentModule] !== undefined ? cachedModulesData[currentModule] : cachedModulesData['summary']);
     hideStatus();
   } catch (err) {
     el.resultCard.hidden = true;
@@ -287,7 +370,7 @@ async function generateAllModulesSequential() {
 }
 
 async function processModuleRequest(moduleType) {
-  if (cachedModulesData[moduleType]) {
+  if (cachedModulesData[moduleType] !== undefined) {
     renderResult(moduleType, cachedModulesData[moduleType]);
   } else {
     await generateAllModulesSequential();
@@ -354,50 +437,118 @@ window.removeUploadedFile = (index) => {
   renderFilePreviews();
 };
 
+async function extractTextFromPptx(arrayBuffer) {
+  if (typeof JSZip === 'undefined') {
+    throw new Error('La librería JSZip no está cargada.');
+  }
+
+  const zip = await JSZip.loadAsync(arrayBuffer);
+  const slideFiles = Object.keys(zip.files)
+    .filter(name => /^ppt\/slides\/slide\d+\.xml$/i.test(name))
+    .sort((a, b) => {
+      const numA = parseInt(a.match(/\d+/)[0], 10);
+      const numB = parseInt(b.match(/\d+/)[0], 10);
+      return numA - numB;
+    });
+
+  let fullSlideText = '';
+  for (let i = 0; i < slideFiles.length; i++) {
+    const slideNum = i + 1;
+    const xmlStr = await zip.files[slideFiles[i]].async('string');
+    const parser = new DOMParser();
+    const xmlDoc = parser.parseFromString(xmlStr, 'application/xml');
+
+    const allElements = Array.from(xmlDoc.getElementsByTagName('*'));
+    const textTokens = [];
+
+    allElements.forEach(node => {
+      const localName = node.localName;
+      if (localName === 't' && node.textContent) {
+        textTokens.push(node.textContent);
+      } else if (localName === 'br' || localName === 'p') {
+        if (textTokens.length > 0 && textTokens[textTokens.length - 1] !== '\n') {
+          textTokens.push('\n');
+        }
+      }
+    });
+
+    const slideBody = textTokens
+      .join(' ')
+      .replace(/\s*\n\s*/g, '\n')
+      .replace(/[ \t]{2,}/g, ' ')
+      .trim();
+
+    const notesPath = `ppt/notesSlides/notesSlide${slideNum}.xml`;
+    let notesBody = '';
+    if (zip.files[notesPath]) {
+      const notesXmlStr = await zip.files[notesPath].async('string');
+      const notesDoc = parser.parseFromString(notesXmlStr, 'application/xml');
+      const notesNodes = Array.from(notesDoc.getElementsByTagNameNS('*', 't'));
+      notesBody = notesNodes.map(n => n.textContent).filter(Boolean).join(' ').trim();
+    }
+
+    if (slideBody || notesBody) {
+      fullSlideText += `--- Diapositiva ${slideNum} ---\n${slideBody}`;
+      if (notesBody) {
+        fullSlideText += `\n[Notas de diapositiva ${slideNum}: ${notesBody}]`;
+      }
+      fullSlideText += '\n\n';
+    }
+  }
+  return fullSlideText.trim();
+}
+
 el.files.addEventListener('change', async (e) => {
   const files = Array.from(e.target.files);
-  let texts = [];
 
   for (const file of files) {
     try {
       let fileText = '';
+      let inlinePayload = null;
+
       const base64DataUrl = await new Promise((resolve) => {
         const reader = new FileReader();
         reader.onload = (ev) => resolve(ev.target.result);
         reader.readAsDataURL(file);
       });
 
-      if (file.type === 'application/pdf' || file.name.endsWith('.pdf')) {
+      const base64Raw = base64DataUrl.split(',')[1];
+      const lowerName = file.name.toLowerCase();
+
+      if (file.type === 'application/pdf' || lowerName.endsWith('.pdf')) {
         const arrayBuffer = await file.arrayBuffer();
         const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
         for (let i = 1; i <= pdf.numPages; i++) {
           const page = await pdf.getPage(i);
           const textContent = await page.getTextContent();
-          fileText += textContent.items.map(item => item.str).join(' ') + '\n';
+          fileText += `--- Página ${i} ---\n` + textContent.items.map(item => item.str).join(' ') + '\n\n';
         }
-      } else if (file.name.endsWith('.docx')) {
+        if (file.size <= 12 * 1024 * 1024) {
+          inlinePayload = { inline_data: { mime_type: 'application/pdf', data: base64Raw } };
+        }
+      } else if (lowerName.endsWith('.docx')) {
         const arrayBuffer = await file.arrayBuffer();
         const result = await mammoth.extractRawText({ arrayBuffer: arrayBuffer });
         fileText = result.value;
+      } else if (lowerName.endsWith('.pptx')) {
+        const arrayBuffer = await file.arrayBuffer();
+        fileText = await extractTextFromPptx(arrayBuffer);
       } else {
         fileText = await file.text();
       }
 
-      texts.push(fileText);
       uploadedFilesList.push({
         name: file.name,
         type: 'doc',
         dataUrl: base64DataUrl,
-        extractedText: fileText
+        extractedText: fileText,
+        payload: inlinePayload
       });
     } catch (err) {
-      alert(`No se pudo leer el archivo ${file.name}.`);
+      alert(`No se pudo leer el archivo ${file.name}: ${err.message}`);
     }
   }
 
-  if (texts.length > 0) {
-    el.text.value += (el.text.value ? '\n\n' : '') + texts.join('\n\n');
-  }
   renderFilePreviews();
   el.files.value = '';
 });
@@ -425,7 +576,7 @@ el.imageFiles.addEventListener('change', (e) => {
 
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
-async function fetchModuleFromGemini(text, images, subject, goal, depth, moduleType, apiKey, model, timeoutMs = 25000) {
+async function fetchModuleFromGemini(text, inlineAttachments, subject, goal, depth, moduleType, apiKey, model, timeoutMs = 28000) {
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
 
   const depthLimits = {
@@ -435,18 +586,20 @@ async function fetchModuleFromGemini(text, images, subject, goal, depth, moduleT
   };
 
   const limits = depthLimits[depth] || depthLimits.medio;
+  const formulaInstruction = 'Si hay fórmulas, ecuaciones o expresiones matemáticas/técnicas en las diapositivas, imágenes o apuntes, transcríbelas con claridad.';
 
   const prompts = {
-    summary: `Genera un análisis completo sobre "${subject}" (Objetivo: ${goal}). Devuelve ÚNICAMENTE un objeto JSON válido con este formato estricto: {"generalSummary": "Un párrafo completo y detallado explicando el resumen general del tema y su contexto principal.", "concepts": [{"title": "Nombre del Concepto", "desc": "Descripción detallada", "relevance": "Por qué es importante"}], con exactamente ${limits.summary} conceptos clave. Sin texto adicional ni formato markdown extra.`,
-    cards: `Genera ${limits.cards} tarjetas de estudio detalladas para "${subject}". Devuelve ÚNICAMENTE un array JSON válido de objetos: [{"front": "Pregunta o Concepto", "back": "Respuesta o Definición"}]. Sin texto adicional.`,
-    quiz: `Genera ${limits.quiz} preguntas completas de opción múltiple sobre "${subject}". Devuelve ÚNICAMENTE un array JSON válido de objetos: [{"id": 0, "question": "Pregunta", "options": ["Opción A", "Opción B", "Opción C", "Opción D"], "answer": "Opción exacta"}]. Sin texto adicional.`,
-    oral: `Genera ${limits.oral} preguntas abiertas profundas para examen oral sobre "${subject}". Devuelve ÚNICAMENTE un array JSON válido de objetos con este formato estricto: [{"id": 0, "question": "Pregunta detallada", "keyPoints": ["Punto clave 1", "Punto clave 2", "Punto clave 3"], "keywords": ["palabra1", "palabra2"]}]. Sin texto adicional.`
+    summary: `Genera un análisis completo sobre "${subject}" (Objetivo: ${goal}). ${formulaInstruction} Devuelve ÚNICAMENTE un objeto JSON válido con este formato estricto: {"generalSummary": "Un párrafo completo y detallado explicando el resumen general del tema y su contexto principal.", "concepts": [{"title": "Nombre del Concepto", "desc": "Descripción detallada", "relevance": "Por qué es importante"}], con exactamente ${limits.summary} conceptos clave. Sin texto adicional ni formato markdown extra.`,
+    formulas: `Analiza exhaustivamente el material de estudio, imágenes y diapositivas de "${subject}". Extrae ÚNICAMENTE las fórmulas matemáticas, físicas, químicas, financieras o expresiones técnicas formales que aparezcan en el documento. Si el documento NO contiene ninguna fórmula o ecuación, devuelve ÚNICAMENTE un array JSON vacío: []. Si SÍ hay fórmulas, devuelve ÚNICAMENTE un array JSON válido con este formato estricto: [{"name": "Nombre de la fórmula", "formula": "Expresión exacta de la fórmula", "explanation": "Explicación clara de para qué sirve y cómo se aplica", "variables": "Significado de cada variable que compone la fórmula"}]. Sin texto adicional ni markdown.`,
+    cards: `Genera ${limits.cards} tarjetas de estudio detalladas para "${subject}". ${formulaInstruction} Devuelve ÚNICAMENTE un array JSON válido de objetos: [{"front": "Pregunta, Concepto o Fórmula", "back": "Respuesta, Definición o Explicación"}]. Sin texto adicional.`,
+    quiz: `Genera ${limits.quiz} preguntas completas de opción múltiple sobre "${subject}" (incluyendo aplicación de fórmulas si aparecen en el material). Devuelve ÚNICAMENTE un array JSON válido de objetos: [{"id": 0, "question": "Pregunta", "options": ["Opción A", "Opción B", "Opción C", "Opción D"], "answer": "Opción exacta"}]. Sin texto adicional.`,
+    oral: `Genera ${limits.oral} preguntas abiertas profundas para examen oral sobre "${subject}" (incluyendo interpretación o uso de fórmulas si aparecen en el material). Devuelve ÚNICAMENTE un array JSON válido de objetos con este formato estricto: [{"id": 0, "question": "Pregunta detallada", "keyPoints": ["Punto clave 1", "Punto clave 2", "Punto clave 3"], "keywords": ["palabra1", "palabra2"]}]. Sin texto adicional.`
   };
 
-  const promptText = `${prompts[moduleType]}\n\nMaterial de estudio:\n${text.slice(0, 20000)}`;
+  const promptText = `${prompts[moduleType]}\n\nMaterial de estudio:\n${text.slice(0, 28000)}`;
   const contentParts = [{ text: promptText }];
-  if (images && images.length > 0) {
-    images.forEach(img => contentParts.push(img));
+  if (inlineAttachments && inlineAttachments.length > 0) {
+    inlineAttachments.forEach(att => contentParts.push(att));
   }
 
   const controller = new AbortController();
@@ -459,7 +612,7 @@ async function fetchModuleFromGemini(text, images, subject, goal, depth, moduleT
       signal: controller.signal,
       body: JSON.stringify({
         contents: [{ parts: contentParts }],
-        generationConfig: { response_mime_type: "application/json", maxOutputTokens: 4000, temperature: 0.2 }
+        generationConfig: { response_mime_type: "application/json", maxOutputTokens: 4096, temperature: 0.2 }
       })
     });
 
@@ -479,13 +632,13 @@ async function fetchModuleFromGemini(text, images, subject, goal, depth, moduleT
     return JSON.parse(rawText);
   } catch (err) {
     clearTimeout(timer);
-    if (err.name === 'AbortError') throw new Error('Tiempo agotado (25s)');
+    if (err.name === 'AbortError') throw new Error('Tiempo agotado (28s)');
     throw err;
   }
 }
 
 async function renderResult(type, data) {
-  if (!data) return;
+  if (data === null || data === undefined) return;
   el.view.className = 'animate-fade-in';
 
   if (type === 'summary') {
@@ -562,6 +715,41 @@ async function renderResult(type, data) {
 
     document.getElementById('goToCardsBtn').onclick = () => document.querySelector('[data-module="cards"]').click();
     document.getElementById('goToQuizBtn').onclick = () => document.querySelector('[data-module="quiz"]').click();
+
+  } else if (type === 'formulas') {
+    el.resultTitle.textContent = 'Fórmulas del Documento';
+    const formulasList = Array.isArray(data) ? data : (data.formulas || []);
+
+    if (formulasList.length === 0) {
+      el.view.innerHTML = `
+        <div class="empty-formulas-state">
+          Este documento no contiene fórmulas.
+        </div>
+      `;
+      return;
+    }
+
+    let html = `<div class="formulas-list">`;
+    formulasList.forEach((f, idx) => {
+      const name = f.name || `Fórmula ${idx + 1}`;
+      const expr = f.formula || '';
+      const explanation = f.explanation || '';
+      const variables = f.variables || '';
+
+      html += `
+        <div class="formula-card">
+          <div class="formula-card-header">
+            <div class="formula-name">${name}</div>
+            <span class="formula-badge">Fórmula ${idx + 1}</span>
+          </div>
+          <div class="formula-expression-box">${expr}</div>
+          <div class="formula-explanation">${explanation}</div>
+          ${variables ? `<div class="formula-variables"><strong>Variables:</strong> ${variables}</div>` : ''}
+        </div>
+      `;
+    });
+    html += `</div>`;
+    el.view.innerHTML = html;
 
   } else if (type === 'cards') {
     el.resultTitle.textContent = 'Tarjetas Flashcards';
@@ -817,9 +1005,6 @@ async function renderResult(type, data) {
   }
 }
 
-/* =========================================
-   GUARDADO DE TEMAS CON PROTECCIÓN DE CUOTA
-========================================= */
 el.saveTopicBtn.addEventListener('click', () => {
   const hasCached = Object.keys(cachedModulesData).length > 0;
   if (!currentGeneratedData && !hasCached) {
@@ -837,9 +1022,8 @@ el.saveTopicBtn.addEventListener('click', () => {
   const baseSubject = currentGeneratedData?.subject || el.subject.value.trim() || 'Materia sin título';
   const baseGoal = currentGeneratedData?.goal || el.goal.value.trim() || 'Estudio general';
   const baseDepth = currentGeneratedData?.depth || el.depthSelect.value;
-  const activeData = cachedModulesData[currentModule] || cachedModulesData['summary'] || currentGeneratedData?.data;
+  const activeData = cachedModulesData[currentModule] !== undefined ? cachedModulesData[currentModule] : (cachedModulesData['summary'] || currentGeneratedData?.data);
 
-  // Primer intento: guardando con archivos adjuntos (si son ligeros)
   const savedFilesSnapshot = uploadedFilesList.map(f => ({
     name: f.name,
     type: f.type,
@@ -865,11 +1049,10 @@ el.saveTopicBtn.addEventListener('click', () => {
     renderSavedTopics();
     alert('¡Tema guardado con éxito!');
   } catch (err) {
-    // Si excede la cuota de 5MB de localStorage por PDFs/imágenes pesadas, guardamos solo los módulos generados
     try {
       const newTopicLight = {
         ...newTopicFull,
-        filesSnapshot: [] // Omitimos los binarios pesados para asegurar que el tema sí se guarde
+        filesSnapshot: []
       };
       const updatedLight = [newTopicLight, ...topics];
       localStorage.setItem('studyline_saved_topics', JSON.stringify(updatedLight));
@@ -947,7 +1130,8 @@ window.loadTopic = (id) => {
   el.saveTopicBtn.disabled = false;
   el.saveTopicBtn.style.opacity = '1';
 
-  renderResult(currentModule, cachedModulesData[currentModule] || t.data);
+  const moduleData = cachedModulesData[currentModule] !== undefined ? cachedModulesData[currentModule] : t.data;
+  renderResult(currentModule, moduleData);
   el.resultCard.scrollIntoView({ behavior: 'smooth' });
 };
 
