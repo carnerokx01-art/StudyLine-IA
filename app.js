@@ -2,15 +2,23 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs
 
 const DEFAULT_FALLBACK_MODELS = [
   'gemini-3.1-flash-lite',
-  'gemini-3.5-flash-lite',
   'gemini-2.5-flash-lite',
-  'gemini-1.5-flash'
+  'gemini-2.5-flash'
 ];
+
+const MODULE_LABELS_ES = {
+  summary: 'Resumen',
+  formulas: 'Fórmulas',
+  cards: 'Tarjetas',
+  quiz: 'Cuestionario',
+  oral: 'Examen Oral'
+};
 
 let currentModule = 'summary';
 let currentGeneratedData = null;
 let availableModels = [...DEFAULT_FALLBACK_MODELS];
 let cachedModulesData = {};
+let failedModulesState = {};
 let inFlightModulePromises = {};
 let uploadedFilesList = [];
 let lastSuccessfulModel = null;
@@ -141,9 +149,102 @@ const el = {
   bannerGoal: document.getElementById('bannerGoal')
 };
 
+function escapeHtmlBasic(str = '') {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function setModuleFailedStatus(modKey, reason = 'No se pudo generar este módulo.') {
+  failedModulesState[modKey] = reason;
+  updateNavTabIndicators();
+}
+
+function clearModuleFailedStatus(modKey) {
+  delete failedModulesState[modKey];
+  updateNavTabIndicators();
+}
+
+function updateNavTabIndicators() {
+  el.navTabBtns.forEach(btn => {
+    const mod = btn.dataset.module;
+    const baseLabel = btn.dataset.baseLabel || btn.textContent.replace(/\s*⚠️.*$/, '').trim();
+    btn.dataset.baseLabel = baseLabel;
+    if (failedModulesState[mod]) {
+      btn.innerHTML = `${baseLabel} <span title="${escapeHtmlBasic(failedModulesState[mod])}" style="color: var(--warning); font-weight: 800;">⚠️</span>`;
+    } else {
+      btn.textContent = baseLabel;
+    }
+  });
+}
+
+function renderModuleFallbackNotice(modKey) {
+  const reason = failedModulesState[modKey];
+  if (!reason) return '';
+
+  const modName = MODULE_LABELS_ES[modKey] || modKey;
+  return `
+    <div class="status-banner warning" style="display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 14px; flex-wrap: wrap;">
+      <span>⚠️ <strong>${escapeHtmlBasic(modName)} no se pudo generar:</strong> ${escapeHtmlBasic(reason)}</span>
+      <button type="button" id="retrySingleModuleBtn" class="render-btn-secondary" style="padding: 6px 12px; font-size: 0.78rem; cursor: pointer;">
+        Reintentar ${escapeHtmlBasic(modName)}
+      </button>
+    </div>
+  `;
+}
+
+function bindRetrySingleModuleButton(modKey) {
+  const retryBtn = document.getElementById('retrySingleModuleBtn');
+  if (!retryBtn) return;
+
+  retryBtn.onclick = async () => {
+    delete cachedModulesData[modKey];
+    clearModuleFailedStatus(modKey);
+    await processModuleRequest(modKey);
+  };
+}
+
+function isSupportedGeminiModel(modelName = '') {
+  const clean = String(modelName).replace(/^models\//, '').trim().toLowerCase();
+  if (!clean || !clean.startsWith('gemini-')) return false;
+
+  const excludedPatterns = [
+    '1.5-pro',
+    '1.5-flash',
+    '-image',
+    '-tts',
+    '-audio',
+    'native-audio',
+    'embedding',
+    'imagen',
+    'veo',
+    'customtools'
+  ];
+  if (excludedPatterns.some(pat => clean.includes(pat))) return false;
+
+  return true;
+}
+
+function isQuotaOrRateLimitError(err) {
+  const msg = String(err?.message || '').toLowerCase();
+  return (
+    msg.includes('429') ||
+    msg.includes('quota') ||
+    msg.includes('rate') ||
+    msg.includes('limit') ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('exceeded')
+  );
+}
+
 function sortPreferredModels(modelsList = []) {
-  const priority = ['3.1-flash-lite', '3.5-flash-lite', '2.5-flash-lite', '1.5-flash', '2.5-flash', '1.5-pro'];
-  return [...modelsList].sort((a, b) => {
+  const filtered = modelsList
+    .map(m => String(m).replace(/^models\//, '').trim())
+    .filter(isSupportedGeminiModel);
+
+  const priority = ['3.1-flash-lite', '2.5-flash-lite', '2.5-flash'];
+  return [...new Set(filtered)].sort((a, b) => {
     const idxA = priority.findIndex(p => a.includes(p));
     const idxB = priority.findIndex(p => b.includes(p));
     if (idxA !== -1 && idxB !== -1) return idxA - idxB;
@@ -175,7 +276,7 @@ el.saveKeyBtn.addEventListener('click', () => {
 
 el.modelSelect.addEventListener('change', () => {
   const selected = el.modelSelect.value.trim();
-  if (selected) {
+  if (isSupportedGeminiModel(selected)) {
     lastSuccessfulModel = selected;
   }
 });
@@ -192,26 +293,30 @@ async function fetchAvailableModels(key) {
     }
 
     const data = await res.json();
-    const validModels = (data.models || []).filter(m => {
-      const name = m.name.replace('models/', '');
-      return name.toLowerCase().startsWith('gemini-') && m.supportedGenerationMethods?.includes('generateContent');
-    });
+    const validModels = (data.models || [])
+      .filter(m => {
+        const name = m.name.replace('models/', '');
+        return isSupportedGeminiModel(name) && m.supportedGenerationMethods?.includes('generateContent');
+      })
+      .map(m => m.name.replace('models/', ''));
 
     if (validModels.length === 0) throw new Error('No se encontraron modelos compatibles.');
 
-    availableModels = sortPreferredModels(validModels.map(m => m.name.replace('models/', '')));
+    availableModels = sortPreferredModels(validModels);
 
     el.modelSelect.innerHTML = availableModels.map(m => `<option value="${m}">${m}</option>`).join('');
     if (lastSuccessfulModel && availableModels.includes(lastSuccessfulModel)) {
+      el.modelSelect.value = lastSuccessfulModel;
+    } else {
+      lastSuccessfulModel = availableModels[0];
       el.modelSelect.value = lastSuccessfulModel;
     }
     updateKeyStatus(key, true, `${availableModels.length} modelos listos`);
   } catch (err) {
     availableModels = [...DEFAULT_FALLBACK_MODELS];
     el.modelSelect.innerHTML = availableModels.map(m => `<option value="${m}">${m}</option>`).join('');
-    if (lastSuccessfulModel && availableModels.includes(lastSuccessfulModel)) {
-      el.modelSelect.value = lastSuccessfulModel;
-    }
+    lastSuccessfulModel = availableModels[0];
+    el.modelSelect.value = lastSuccessfulModel;
     updateKeyStatus(key, false, `Clave guardada (${err.message})`);
   }
 }
@@ -242,33 +347,25 @@ function hideStatus() {
   el.status.style.display = 'none';
 }
 
-function renderSkeletonLoading(subject, goal) {
-  el.resultTitle.textContent = 'Generando Material de Estudio...';
-  el.bannerSubject.textContent = subject;
-  el.bannerGoal.textContent = `Objetivo: ${goal}`;
-  el.studyBanner.hidden = false;
-  el.saveTopicBtn.disabled = true;
-  el.saveTopicBtn.style.opacity = '0.5';
-
+function renderTabSkeleton(moduleType) {
+  const titles = {
+    summary: 'Cargando Guía de Estudio...',
+    formulas: 'Cargando Fórmulas...',
+    cards: 'Cargando Tarjetas...',
+    quiz: 'Cargando Cuestionario...',
+    oral: 'Cargando Examen Oral...'
+  };
+  el.resultTitle.textContent = titles[moduleType] || 'Cargando módulo...';
+  el.resultCard.hidden = false;
   el.view.innerHTML = `
     <div class="skeleton-wrapper">
-      <div class="skeleton-box skeleton-banner"></div>
       <div class="skeleton-box skeleton-summary"></div>
-      <div class="skeleton-header-row">
-        <div class="skeleton-box skeleton-title"></div>
-        <div class="skeleton-box skeleton-search"></div>
-      </div>
       <div class="skeleton-grid">
-        <div class="skeleton-box skeleton-card"></div>
-        <div class="skeleton-box skeleton-card"></div>
         <div class="skeleton-box skeleton-card"></div>
         <div class="skeleton-box skeleton-card"></div>
       </div>
     </div>
   `;
-
-  el.resultCard.hidden = false;
-  el.resultCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
 el.navTabBtns.forEach(btn => {
@@ -289,6 +386,132 @@ el.genBtn.addEventListener('click', async () => {
   await generateAllModulesSequential();
 });
 
+function buildEmergencyFallbackData(modKey, subject, rawText) {
+  const snippet = String(rawText || subject || 'Sin contenido extraído')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 450);
+
+  if (modKey === 'summary') {
+    return {
+      generalSummary: `Se alcanzó el límite temporal de uso en los modelos. Base del tema "${subject}": ${snippet}`,
+      concepts: [
+        {
+          title: subject || 'Tema principal',
+          desc: snippet,
+          example: 'Intenta generar de nuevo más tarde o usa otra API Key de un proyecto distinto.',
+          relevance: 'Límite de cuota detectado en los modelos.'
+        }
+      ]
+    };
+  }
+  if (modKey === 'formulas') return [];
+  if (modKey === 'cards') {
+    return [
+      {
+        front: `¿Qué cubre el tema "${subject}"?`,
+        back: snippet
+      }
+    ];
+  }
+  if (modKey === 'quiz') {
+    return [
+      {
+        id: 0,
+        question: `¿Cuál es el enfoque principal del material sobre "${subject}"?`,
+        options: [
+          snippet.slice(0, 90) || 'Revisar los apuntes cargados',
+          'No aplica en este material',
+          'Solo definición general',
+          'Sin relación con el tema'
+        ],
+        answer: snippet.slice(0, 90) || 'Revisar los apuntes cargados'
+      }
+    ];
+  }
+  return [
+    {
+      id: 0,
+      question: `Explica con tus palabras la idea principal de "${subject}".`,
+      keyPoints: [subject, 'Idea central del apunte']
+    }
+  ];
+}
+
+function buildFallbackCardsFromCache(subject) {
+  const cards = [];
+  const summaryData = cachedModulesData.summary;
+  const formulasData = Array.isArray(cachedModulesData.formulas)
+    ? cachedModulesData.formulas
+    : (cachedModulesData.formulas?.formulas || []);
+
+  if (summaryData && typeof summaryData === 'object') {
+    if (Array.isArray(summaryData.concepts)) {
+      summaryData.concepts.forEach(c => {
+        if (c?.title && c?.desc) {
+          cards.push({
+            front: `¿Qué es y cómo funciona "${c.title}"?`,
+            back: `${c.desc}${c.example ? ` Ejemplo: ${c.example}` : ''}`
+          });
+        }
+      });
+    }
+    if (cards.length === 0 && summaryData.generalSummary) {
+      cards.push({
+        front: `Idea central de ${subject}`,
+        back: summaryData.generalSummary
+      });
+    }
+  }
+
+  formulasData.forEach((f, idx) => {
+    if (f?.formula) {
+      cards.push({
+        front: f.name || `Fórmula ${idx + 1} de ${subject}`,
+        back: `${f.formula}${f.explanation ? ` — ${f.explanation}` : ''}`
+      });
+    }
+  });
+
+  if (cards.length === 0) {
+    cards.push({
+      front: `Concepto principal de ${subject}`,
+      back: 'Revisa la pestaña Resumen para ver los puntos clave de este tema.'
+    });
+  }
+
+  return cards;
+}
+
+function withTimeout(promise, ms, fallbackValue) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const t = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        resolve(fallbackValue);
+      }
+    }, ms);
+
+    promise.then(
+      (val) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(t);
+          resolve(val !== undefined && val !== null ? val : fallbackValue);
+        }
+      },
+      () => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(t);
+          resolve(fallbackValue);
+        }
+      }
+    );
+  });
+}
+
 async function fetchWithModelFallback(text, inlineAttachments, subject, goal, depth, modKey, apiKey, initialModel, updateBanner = false) {
   const preferred = el.modelSelect.value.trim();
   const pool = [
@@ -298,42 +521,47 @@ async function fetchWithModelFallback(text, inlineAttachments, subject, goal, de
     ...availableModels,
     ...DEFAULT_FALLBACK_MODELS
   ];
-  const modelsToTry = [...new Set(pool.filter(m => m))];
+
+  const modelsToTry = [...new Set(pool.filter(isSupportedGeminiModel))].slice(0, 3);
 
   let lastErr = null;
-  const moduleTimeout = (modKey === 'formulas' || modKey === 'oral') ? 16000 : 22000;
+  let hitQuotaError = false;
+  const moduleTimeout = (modKey === 'cards' || modKey === 'oral') ? 7000 : 10000;
 
   for (const mTry of modelsToTry) {
-    for (let attempt = 1; attempt <= 2; attempt++) {
-      try {
-        if (updateBanner) {
-          showStatus(`Generando estudio con ${mTry}...`, 'info', true);
+    try {
+      if (updateBanner) {
+        showStatus(`Generando con ${mTry}...`, 'info', true);
+      }
+      const data = await fetchModuleFromGemini(text, inlineAttachments, subject, goal, depth, modKey, apiKey, mTry, moduleTimeout);
+      if (data !== null && data !== undefined) {
+        lastSuccessfulModel = mTry;
+        clearModuleFailedStatus(modKey);
+        if (el.modelSelect && Array.from(el.modelSelect.options).some(opt => opt.value === mTry)) {
+          el.modelSelect.value = mTry;
         }
-        const data = await fetchModuleFromGemini(text, inlineAttachments, subject, goal, depth, modKey, apiKey, mTry, moduleTimeout);
-        if (data !== null && data !== undefined) {
-          lastSuccessfulModel = mTry;
-          if (el.modelSelect && Array.from(el.modelSelect.options).some(opt => opt.value === mTry)) {
-            el.modelSelect.value = mTry;
-          }
-          return data;
+        return data;
+      }
+    } catch (err) {
+      lastErr = err;
+      if (isQuotaOrRateLimitError(err)) {
+        hitQuotaError = true;
+        if (lastSuccessfulModel === mTry) {
+          lastSuccessfulModel = null;
         }
-      } catch (err) {
-        lastErr = err;
-        if (err.message?.includes('429') || err.message?.includes('limit')) {
-          if (lastSuccessfulModel === mTry) {
-            lastSuccessfulModel = null;
-          }
-          if (updateBanner) {
-            showStatus(`Límite en ${mTry}. Cambiando modelo...`, 'warning', false);
-          }
-          await sleep(350);
-          break;
-        }
-        await sleep(350);
+        await sleep(100);
       }
     }
   }
-  throw lastErr || new Error('Todos los modelos fallaron o alcanzaron su límite.');
+
+  if (hitQuotaError) {
+    setModuleFailedStatus(modKey, 'Límite de cuota alcanzado en los modelos.');
+    showStatus('Límite alcanzado en los modelos; mostrando respaldo local.', 'warning', false);
+    return buildEmergencyFallbackData(modKey, subject, text);
+  }
+
+  setModuleFailedStatus(modKey, lastErr?.message || 'No se pudo generar con IA.');
+  throw lastErr || new Error('No se pudo generar el contenido.');
 }
 
 function getCombinedStudyText() {
@@ -356,7 +584,7 @@ function getInlineAttachmentsPayload() {
   return attachments;
 }
 
-function cleanStudyTextForPrompt(raw = '', maxChars = 13000) {
+function cleanStudyTextForPrompt(raw = '', maxChars = 10000) {
   return String(raw)
     .replace(/\r\n/g, '\n')
     .replace(/[ \t]{2,}/g, ' ')
@@ -414,7 +642,8 @@ async function generateAllModulesSequential() {
   const combinedText = getCombinedStudyText();
   const inlineAttachments = getInlineAttachmentsPayload();
   const apiKey = (localStorage.getItem('studyline_gemini_key') || el.apiKeyInput.value).trim();
-  const preferredModel = el.modelSelect.value.trim() || lastSuccessfulModel || 'gemini-3.1-flash-lite';
+  const rawPreferred = el.modelSelect.value.trim() || lastSuccessfulModel || 'gemini-3.1-flash-lite';
+  const preferredModel = isSupportedGeminiModel(rawPreferred) ? rawPreferred : 'gemini-3.1-flash-lite';
   const rawSubjectInput = el.subject.value.trim();
   const initialSubject = rawSubjectInput || (uploadedFilesList[0]?.name
     ? String(uploadedFilesList[0].name).replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ').trim().slice(0, 75)
@@ -429,14 +658,19 @@ async function generateAllModulesSequential() {
 
   el.genBtn.disabled = true;
   cachedModulesData = {};
+  failedModulesState = {};
+  updateNavTabIndicators();
   inFlightModulePromises = {};
   currentGeneratedData = null;
 
-  renderSkeletonLoading(initialSubject, goal);
+  el.bannerSubject.textContent = initialSubject;
+  el.bannerGoal.textContent = `Objetivo: ${goal}`;
+  el.studyBanner.hidden = false;
+  showStatus('Generando estudio...', 'info', true);
 
-  const maxCharsByDepth = { rapido: 8000, medio: 13000, extenso: 22000 };
-  const trimmedText = cleanStudyTextForPrompt(combinedText, maxCharsByDepth[depth] || 13000);
-  const activeModel = lastSuccessfulModel || preferredModel;
+  const maxCharsByDepth = { rapido: 6000, medio: 10000, extenso: 16000 };
+  const trimmedText = cleanStudyTextForPrompt(combinedText, maxCharsByDepth[depth] || 10000);
+  const activeModel = isSupportedGeminiModel(lastSuccessfulModel) ? lastSuccessfulModel : preferredModel;
   const hasImageAttachments = inlineAttachments.some(a => a.inline_data?.mime_type?.startsWith('image/'));
 
   const runModule = (modKey, needsAttachments, customText = trimmedText, updateBanner = false) => {
@@ -456,6 +690,11 @@ async function generateAllModulesSequential() {
         cachedModulesData[modKey] = data;
       }
       return data;
+    }).catch((err) => {
+      setModuleFailedStatus(modKey, err?.message || 'Error o tiempo de espera agotado.');
+      const fallback = buildEmergencyFallbackData(modKey, initialSubject, customText);
+      cachedModulesData[modKey] = fallback;
+      return fallback;
     }).finally(() => {
       delete inFlightModulePromises[modKey];
     });
@@ -464,20 +703,16 @@ async function generateAllModulesSequential() {
     return p;
   };
 
-  // 1. Lanzar primero Resumen y Fórmulas (los que usan imagen si no hay texto)
   const summaryPromise = runModule('summary', !trimmedText || hasImageAttachments, trimmedText, true);
-  const formulasPromise = runModule('formulas', !trimmedText || hasImageAttachments, trimmedText, false)
-    .catch(() => { cachedModulesData.formulas = []; });
+  const formulasPromise = runModule('formulas', !trimmedText || hasImageAttachments, trimmedText, false);
 
-  // Si hay texto escrito/documento, lanzamos cards/quiz/oral en paralelo sin imagen;
-  // si solo subiste imagen, esperan al resumen extraído para no mandar la imagen 5 veces.
   let backgroundPromises = [formulasPromise];
 
   if (trimmedText) {
     backgroundPromises.push(
-      runModule('cards', false, trimmedText, false).catch(() => {}),
-      runModule('quiz', false, trimmedText, false).catch(() => {}),
-      runModule('oral', false, trimmedText, false).catch(() => {})
+      runModule('cards', false, trimmedText, false),
+      runModule('quiz', false, trimmedText, false),
+      runModule('oral', false, trimmedText, false)
     );
   }
 
@@ -487,12 +722,11 @@ async function generateAllModulesSequential() {
     if (!trimmedText && summaryData) {
       const extractedFromSummary = buildTextFromSummary(summaryData);
       const fallbackText = extractedFromSummary || initialSubject;
-      const fallbackAttachments = extractedFromSummary ? [] : inlineAttachments;
 
       backgroundPromises.push(
-        runModule('cards', !extractedFromSummary, fallbackText, false).catch(() => {}),
-        runModule('quiz', !extractedFromSummary, fallbackText, false).catch(() => {}),
-        runModule('oral', !extractedFromSummary, fallbackText, false).catch(() => {})
+        runModule('cards', false, fallbackText, false),
+        runModule('quiz', false, fallbackText, false),
+        runModule('oral', false, fallbackText, false)
       );
     }
 
@@ -517,24 +751,18 @@ async function generateAllModulesSequential() {
     el.bannerSubject.textContent = finalSubject;
     el.saveTopicBtn.disabled = false;
     el.saveTopicBtn.style.opacity = '1';
+    el.resultCard.hidden = false;
 
-    // Mostrar resultado de inmediato sin esperar a oral/cards/quiz
     if (activeData !== undefined) {
       renderResult(currentModule, activeData);
       hideStatus();
-    } else if (inFlightModulePromises[currentModule]) {
-      showStatus(`Cargando ${currentModule.toUpperCase()}...`, 'info', true);
-      const waitedData = await inFlightModulePromises[currentModule];
-      renderResult(currentModule, waitedData);
-      hideStatus();
+    } else {
+      await processModuleRequest(currentModule);
     }
 
     el.genBtn.disabled = false;
-
-    // Terminar los módulos secundarios en segundo plano silenciosamente
     Promise.allSettled(backgroundPromises);
   } catch (err) {
-    el.resultCard.hidden = true;
     showStatus(`Error en la generación: ${err.message}`, 'error', false);
     el.genBtn.disabled = false;
   }
@@ -546,27 +774,14 @@ async function processModuleRequest(moduleType) {
     return;
   }
 
-  if (inFlightModulePromises[moduleType]) {
-    showStatus(`Terminando de preparar ${moduleType.toUpperCase()}...`, 'info', true);
-    try {
-      const data = await inFlightModulePromises[moduleType];
-      if (data !== undefined && currentModule === moduleType) {
-        renderResult(moduleType, data);
-      }
-      hideStatus();
-    } catch (err) {
-      showStatus(`No se pudo cargar ${moduleType}: ${err.message}`, 'error', false);
-    }
-    return;
-  }
-
-  const combinedText = getCombinedStudyText();
-  const inlineAttachments = getInlineAttachmentsPayload();
-  const apiKey = (localStorage.getItem('studyline_gemini_key') || el.apiKeyInput.value).trim();
-  const preferredModel = lastSuccessfulModel || el.modelSelect.value.trim() || 'gemini-3.1-flash-lite';
   const subject = inferAutoSubject(cachedModulesData, uploadedFilesList);
   const goal = el.goal.value.trim() || 'Estudio general';
   const depth = el.depthSelect.value;
+  const combinedText = getCombinedStudyText();
+  const inlineAttachments = getInlineAttachmentsPayload();
+  const apiKey = (localStorage.getItem('studyline_gemini_key') || el.apiKeyInput.value).trim();
+  const rawModel = lastSuccessfulModel || el.modelSelect.value.trim() || 'gemini-3.1-flash-lite';
+  const preferredModel = isSupportedGeminiModel(rawModel) ? rawModel : 'gemini-3.1-flash-lite';
 
   const summaryDerivedText = !combinedText && cachedModulesData.summary
     ? buildTextFromSummary(cachedModulesData.summary)
@@ -578,17 +793,42 @@ async function processModuleRequest(moduleType) {
     return;
   }
 
+  renderTabSkeleton(moduleType);
+  showStatus(`Cargando ${moduleType.toUpperCase()}...`, 'info', true);
+
+  const pendingPromise = inFlightModulePromises[moduleType] || fetchWithModelFallback(
+    textToSend,
+    attachmentsToSend,
+    subject,
+    goal,
+    depth,
+    moduleType,
+    apiKey,
+    preferredModel,
+    false
+  );
+
+  const fallbackForType = moduleType === 'cards'
+    ? buildFallbackCardsFromCache(subject)
+    : buildEmergencyFallbackData(moduleType, subject, textToSend);
+  const waitMs = moduleType === 'cards' ? 4500 : 9000;
+
   try {
-    showStatus(`Cargando ${moduleType.toUpperCase()}...`, 'info', true);
-    const data = await fetchWithModelFallback(textToSend, attachmentsToSend, subject, goal, depth, moduleType, apiKey, preferredModel, true);
-    cachedModulesData[moduleType] = data;
-    el.resultCard.hidden = false;
-    if (currentModule === moduleType) {
-      renderResult(moduleType, data);
+    const data = await withTimeout(pendingPromise, waitMs, fallbackForType);
+    if (data !== null && data !== undefined) {
+      cachedModulesData[moduleType] = data;
+      if (currentModule === moduleType) {
+        renderResult(moduleType, data);
+      }
     }
     hideStatus();
   } catch (err) {
-    showStatus(`No se pudo cargar ${moduleType}: ${err.message}`, 'error', false);
+    setModuleFailedStatus(moduleType, err?.message || 'Error o tiempo de espera agotado.');
+    if (currentModule === moduleType) {
+      cachedModulesData[moduleType] = fallbackForType;
+      renderResult(moduleType, fallbackForType);
+      hideStatus();
+    }
   }
 }
 
@@ -789,13 +1029,6 @@ const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 /* =========================================
    BLINDAJE Y RENDERIZADO DE FÓRMULAS (KATEX)
 ========================================= */
-function escapeHtmlBasic(str = '') {
-  return String(str)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
-}
-
 function normalizeMathString(str = '', forceBlock = false) {
   let clean = String(str)
     .replace(/```(?:latex|math|tex)?\s*/gi, '')
@@ -865,13 +1098,14 @@ function sanitizeAndRenderMath(containerEl) {
   }
 }
 
-async function fetchModuleFromGemini(text, inlineAttachments, subject, goal, depth, moduleType, apiKey, model, timeoutMs = 22000) {
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+async function fetchModuleFromGemini(text, inlineAttachments, subject, goal, depth, moduleType, apiKey, model, timeoutMs = 10000) {
+  const safeModel = isSupportedGeminiModel(model) ? model : 'gemini-3.1-flash-lite';
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${safeModel}:generateContent?key=${apiKey}`;
 
   const depthLimits = {
-    rapido: { summary: 4, formulas: 4, cards: 5, quiz: 5, oral: 3 },
-    medio: { summary: 6, formulas: 6, cards: 8, quiz: 7, oral: 4 },
-    extenso: { summary: 10, formulas: 9, cards: 14, quiz: 12, oral: 6 }
+    rapido: { summary: 4, formulas: 3, cards: 5, quiz: 5, oral: 3 },
+    medio: { summary: 5, formulas: 5, cards: 6, quiz: 6, oral: 4 },
+    extenso: { summary: 8, formulas: 7, cards: 10, quiz: 10, oral: 5 }
   };
 
   const limits = depthLimits[depth] || depthLimits.medio;
@@ -879,11 +1113,11 @@ async function fetchModuleFromGemini(text, inlineAttachments, subject, goal, dep
     'REGLAS ESTRICTAS PARA FÓRMULAS MATEMÁTICAS: Escribe TODAS las ecuaciones, símbolos, subíndices y expresiones matemáticas en LaTeX válido usando EXCLUSIVAMENTE $...$ para fórmulas en línea y $$...$$ para fórmulas principales en bloque. Conserva fielmente todos los subíndices y exponentes del documento original. PROHIBIDO envolver fórmulas en comillas invertidas (`...`), bloques de código (```latex o ```), ni usar \\(...\\) o \\[...\\]. Cuida siempre la ortografía y acentuación en español.';
 
   const prompts = {
-    summary: `Crea una guía de estudio clara, estructurada y enfocada en comprensión real sobre "${subject}" (Objetivo: ${goal}). ${formulaInstruction} Explica cada concepto sin rodeos innecesarios, incluyendo un ejemplo concreto o analogía breve y qué suele confundirse en el examen. Devuelve ÚNICAMENTE un objeto JSON válido con este formato estricto: {"generalSummary": "Síntesis clara de la idea central del tema, cómo se conectan sus partes y qué hay que dominar para el objetivo indicado.", "concepts": [{"title": "Nombre del Concepto", "desc": "Explicación clara y directa de qué es y cómo funciona", "example": "Ejemplo práctico o analogía breve para fijarlo", "relevance": "Por qué importa o qué error común evitar en examen"}], con exactamente ${limits.summary} conceptos clave. Sin texto adicional ni formato markdown extra.`,
-    formulas: `Extrae hasta ${limits.formulas} fórmulas o ecuaciones principales del material de "${subject}" respetando su notación y subíndices originales. ${formulaInstruction} Si NO hay fórmulas, devuelve []. Si SÍ hay, devuelve ÚNICAMENTE un array JSON conciso con este formato: [{"name": "Nombre", "formula": "$$Expresión LaTeX$$", "explanation": "Explicación breve y clara", "whenToUse": "Cuándo aplicarla", "variables": [{"symbol": "$x$", "meaning": "Qué es", "units": "Unidad"}], "exampleTip": "Tip corto"}]. Sin markdown ni texto extra.`,
-    cards: `Genera ${limits.cards} tarjetas de estudio diseñadas para recordar y comprender "${subject}" (no solo definiciones literales). ${formulaInstruction} Devuelve ÚNICAMENTE un array JSON válido de objetos: [{"front": "Pregunta, concepto o caso breve", "back": "Respuesta clara con idea clave y ejemplo corto"}]. Sin texto adicional.`,
-    quiz: `Genera ${limits.quiz} preguntas de opción múltiple sobre "${subject}" que evalúen comprensión y aplicación real (no solo memoria literal). ${formulaInstruction} Devuelve ÚNICAMENTE un array JSON válido de objetos: [{"id": 0, "question": "Pregunta", "options": ["Opción A", "Opción B", "Opción C", "Opción D"], "answer": "Opción exacta"}]. Sin texto adicional.`,
-    oral: `Genera ${limits.oral} preguntas abiertas cortas y directas para examen oral sobre "${subject}" que pidan explicar el porqué. ${formulaInstruction} Devuelve ÚNICAMENTE un array JSON válido con este formato: [{"id": 0, "question": "Pregunta abierta", "keyPoints": ["Punto clave 1", "Punto clave 2"]}]. Sin texto adicional.`
+    summary: `Crea una guía de estudio clara y directa sobre "${subject}" (Objetivo: ${goal}). ${formulaInstruction} Devuelve ÚNICAMENTE un objeto JSON válido: {"generalSummary": "Síntesis clara del tema y su relación con el objetivo.", "concepts": [{"title": "Concepto", "desc": "Explicación clara y breve", "example": "Ejemplo breve", "relevance": "Clave o error común"}]} con ${limits.summary} conceptos. Sin texto extra.`,
+    formulas: `Extrae hasta ${limits.formulas} fórmulas principales de "${subject}". ${formulaInstruction} Si NO hay fórmulas, devuelve []. Devuelve ÚNICAMENTE un array JSON: [{"name": "Nombre", "formula": "$$Expresión LaTeX$$", "explanation": "Explicación breve", "whenToUse": "Cuándo aplicarla", "variables": [{"symbol": "$x$", "meaning": "Qué es", "units": "Unidad"}], "exampleTip": "Tip corto"}]. Sin texto extra.`,
+    cards: `Genera ${limits.cards} tarjetas de estudio breves y claras sobre "${subject}". ${formulaInstruction} Devuelve ÚNICAMENTE un array JSON: [{"front": "Pregunta o concepto", "back": "Respuesta clara y corta"}]. Sin texto extra.`,
+    quiz: `Genera ${limits.quiz} preguntas de opción múltiple sobre "${subject}". ${formulaInstruction} Devuelve ÚNICAMENTE un array JSON: [{"id": 0, "question": "Pregunta", "options": ["A", "B", "C", "D"], "answer": "Opción exacta"}]. Sin texto extra.`,
+    oral: `Genera ${limits.oral} preguntas abiertas cortas y directas para examen oral sobre "${subject}" que pidan explicar el porqué. ${formulaInstruction} Devuelve ÚNICAMENTE un array JSON: [{"id": 0, "question": "Pregunta abierta", "keyPoints": ["Punto clave 1", "Punto clave 2"]}]. Sin texto extra.`
   };
 
   const promptText = `${prompts[moduleType]}\n\nMaterial de estudio:\n${text}`;
@@ -892,16 +1126,13 @@ async function fetchModuleFromGemini(text, inlineAttachments, subject, goal, dep
     inlineAttachments.forEach(att => contentParts.push(att));
   }
 
-  const effectiveTimeout = (moduleType === 'formulas' || moduleType === 'oral')
-    ? Math.min(timeoutMs, 16000)
-    : timeoutMs;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), effectiveTimeout);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   const maxTokensForModule =
     depth === 'extenso'
-      ? 5120
-      : (moduleType === 'summary' ? 3072 : 2048);
+      ? 3584
+      : (moduleType === 'summary' ? 2304 : 1536);
 
   try {
     const res = await fetch(endpoint, {
@@ -934,7 +1165,7 @@ async function fetchModuleFromGemini(text, inlineAttachments, subject, goal, dep
     return JSON.parse(rawText);
   } catch (err) {
     clearTimeout(timer);
-    if (err.name === 'AbortError') throw new Error(`Tiempo agotado (${Math.round(effectiveTimeout / 1000)}s)`);
+    if (err.name === 'AbortError') throw new Error(`Tiempo agotado (${Math.round(timeoutMs / 1000)}s)`);
     throw err;
   }
 }
@@ -942,6 +1173,7 @@ async function fetchModuleFromGemini(text, inlineAttachments, subject, goal, dep
 async function renderResult(type, data) {
   if (data === null || data === undefined) return;
   el.view.className = 'animate-fade-in';
+  const fallbackNoticeHtml = renderModuleFallbackNotice(type);
 
   if (type === 'summary') {
     el.resultTitle.textContent = 'Guía de Estudio y Conceptos Clave';
@@ -950,6 +1182,7 @@ async function renderResult(type, data) {
     const conceptsList = data.concepts || (Array.isArray(data) ? data : []);
 
     let html = `
+      ${fallbackNoticeHtml}
       <div class="love-banner">
         <span style="font-size: 1.2rem;">❤️</span>
         <div><strong>Para Ti:</strong> ¡Tú puedes con todo, mi amor! Cada minuto que dedicas a estudiar te acerca a tu meta. Eres brillante, confía en tu preparación. ✨</div>
@@ -1030,14 +1263,16 @@ async function renderResult(type, data) {
 
     if (formulasList.length === 0) {
       el.view.innerHTML = `
+        ${fallbackNoticeHtml}
         <div class="empty-formulas-state">
           Este documento no contiene fórmulas.
         </div>
       `;
+      bindRetrySingleModuleButton(type);
       return;
     }
 
-    let html = `<div class="formulas-list">`;
+    let html = `${fallbackNoticeHtml}<div class="formulas-list">`;
     formulasList.forEach((f, idx) => {
       const name = formatMathTextHtml(f.name || `Fórmula ${idx + 1}`);
       const exprHtml = formatMathTextHtml(f.formula || '', true);
@@ -1116,6 +1351,7 @@ async function renderResult(type, data) {
     const updateCardView = () => {
       const c = data[idx];
       el.view.innerHTML = `
+        ${fallbackNoticeHtml}
         <div class="flashcard-wrapper">
           <div class="flashcard-top-bar">
             <div class="fc-counter-badge">
@@ -1150,6 +1386,7 @@ async function renderResult(type, data) {
       `;
 
       sanitizeAndRenderMath(el.view);
+      bindRetrySingleModuleButton(type);
 
       const card3d = document.getElementById('fcCard3d');
       const flipBtn = document.getElementById('flipCardBtn');
@@ -1164,10 +1401,11 @@ async function renderResult(type, data) {
     };
 
     updateCardView();
+    return;
   } else if (type === 'quiz') {
     el.resultTitle.textContent = 'Cuestionario de Opción Múltiple';
     const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
-    let html = `<div class="quiz-container">`;
+    let html = `${fallbackNoticeHtml}<div class="quiz-container">`;
     html += `
       <div class="quiz-progress-bar">
         <span>Evaluación (${data.length} preguntas)</span>
@@ -1261,6 +1499,7 @@ async function renderResult(type, data) {
     const renderOral = () => {
       const q = data[idx];
       el.view.innerHTML = `
+        ${fallbackNoticeHtml}
         <div class="oral-container">
           <div class="oral-meta-header">
             <span class="oral-difficulty-badge">Pregunta ${idx + 1} de ${data.length}</span>
@@ -1298,6 +1537,7 @@ async function renderResult(type, data) {
       `;
 
       sanitizeAndRenderMath(el.view);
+      bindRetrySingleModuleButton(type);
 
       document.getElementById('speakQuestionBtn').onclick = () => {
         const u = new SpeechSynthesisUtterance(q.question.replace(/\$/g, ''));
@@ -1367,7 +1607,10 @@ async function renderResult(type, data) {
     };
 
     renderOral();
+    return;
   }
+
+  bindRetrySingleModuleButton(type);
 }
 
 el.saveTopicBtn.addEventListener('click', () => {
@@ -1475,6 +1718,8 @@ window.loadTopic = (id) => {
   if (!t) return;
 
   cachedModulesData = t.allCachedData || { [t.moduleType]: t.data };
+  failedModulesState = {};
+  updateNavTabIndicators();
   currentGeneratedData = t;
 
   if (t.filesSnapshot && t.filesSnapshot.length > 0) {
