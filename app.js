@@ -281,6 +281,80 @@ el.genBtn.addEventListener('click', async () => {
   await generateAllModulesSequential();
 });
 
+function buildFallbackCardsFromCache(subject) {
+  const cards = [];
+  const summaryData = cachedModulesData.summary;
+  const formulasData = Array.isArray(cachedModulesData.formulas)
+    ? cachedModulesData.formulas
+    : (cachedModulesData.formulas?.formulas || []);
+
+  if (summaryData && typeof summaryData === 'object') {
+    if (Array.isArray(summaryData.concepts)) {
+      summaryData.concepts.forEach(c => {
+        if (c?.title && c?.desc) {
+          cards.push({
+            front: `¿Qué es y cómo funciona "${c.title}"?`,
+            back: `${c.desc}${c.example ? ` Ejemplo: ${c.example}` : ''}`
+          });
+        }
+      });
+    }
+    if (cards.length === 0 && summaryData.generalSummary) {
+      cards.push({
+        front: `Idea central de ${subject}`,
+        back: summaryData.generalSummary
+      });
+    }
+  }
+
+  formulasData.forEach((f, idx) => {
+    if (f?.formula) {
+      cards.push({
+        front: f.name || `Fórmula ${idx + 1} de ${subject}`,
+        back: `${f.formula}${f.explanation ? ` — ${f.explanation}` : ''}`
+      });
+    }
+  });
+
+  if (cards.length === 0) {
+    cards.push({
+      front: `Concepto principal de ${subject}`,
+      back: 'Revisa la pestaña Resumen para ver los puntos clave de este tema.'
+    });
+  }
+
+  return cards;
+}
+
+function withTimeout(promise, ms, fallbackValue) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const t = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        resolve(fallbackValue);
+      }
+    }, ms);
+
+    promise.then(
+      (val) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(t);
+          resolve(val !== undefined && val !== null ? val : fallbackValue);
+        }
+      },
+      () => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(t);
+          resolve(fallbackValue);
+        }
+      }
+    );
+  });
+}
+
 async function fetchWithModelFallback(text, inlineAttachments, subject, goal, depth, modKey, apiKey, initialModel, updateBanner = false) {
   const preferred = el.modelSelect.value.trim();
   const pool = [
@@ -290,38 +364,31 @@ async function fetchWithModelFallback(text, inlineAttachments, subject, goal, de
     ...availableModels,
     ...DEFAULT_FALLBACK_MODELS
   ];
-  const modelsToTry = [...new Set(pool.filter(m => m))];
+  const modelsToTry = [...new Set(pool.filter(m => m))].slice(0, 3);
 
   let lastErr = null;
-  const moduleTimeout = (modKey === 'formulas' || modKey === 'oral') ? 14000 : 20000;
+  const moduleTimeout = (modKey === 'cards' || modKey === 'oral') ? 8000 : 12000;
 
   for (const mTry of modelsToTry) {
-    for (let attempt = 1; attempt <= 2; attempt++) {
-      try {
-        if (updateBanner) {
-          showStatus(`Generando con ${mTry}...`, 'info', true);
+    try {
+      if (updateBanner) {
+        showStatus(`Generando con ${mTry}...`, 'info', true);
+      }
+      const data = await fetchModuleFromGemini(text, inlineAttachments, subject, goal, depth, modKey, apiKey, mTry, moduleTimeout);
+      if (data !== null && data !== undefined) {
+        lastSuccessfulModel = mTry;
+        if (el.modelSelect && Array.from(el.modelSelect.options).some(opt => opt.value === mTry)) {
+          el.modelSelect.value = mTry;
         }
-        const data = await fetchModuleFromGemini(text, inlineAttachments, subject, goal, depth, modKey, apiKey, mTry, moduleTimeout);
-        if (data !== null && data !== undefined) {
-          lastSuccessfulModel = mTry;
-          if (el.modelSelect && Array.from(el.modelSelect.options).some(opt => opt.value === mTry)) {
-            el.modelSelect.value = mTry;
-          }
-          return data;
+        return data;
+      }
+    } catch (err) {
+      lastErr = err;
+      if (err.message?.includes('429') || err.message?.includes('limit')) {
+        if (lastSuccessfulModel === mTry) {
+          lastSuccessfulModel = null;
         }
-      } catch (err) {
-        lastErr = err;
-        if (err.message?.includes('429') || err.message?.includes('limit')) {
-          if (lastSuccessfulModel === mTry) {
-            lastSuccessfulModel = null;
-          }
-          if (updateBanner) {
-            showStatus(`Límite en ${mTry}. Cambiando modelo...`, 'warning', false);
-          }
-          await sleep(300);
-          break;
-        }
-        await sleep(300);
+        await sleep(150);
       }
     }
   }
@@ -348,7 +415,7 @@ function getInlineAttachmentsPayload() {
   return attachments;
 }
 
-function cleanStudyTextForPrompt(raw = '', maxChars = 12000) {
+function cleanStudyTextForPrompt(raw = '', maxChars = 10000) {
   return String(raw)
     .replace(/\r\n/g, '\n')
     .replace(/[ \t]{2,}/g, ' ')
@@ -429,8 +496,8 @@ async function generateAllModulesSequential() {
   el.studyBanner.hidden = false;
   showStatus('Generando estudio...', 'info', true);
 
-  const maxCharsByDepth = { rapido: 7000, medio: 12000, extenso: 20000 };
-  const trimmedText = cleanStudyTextForPrompt(combinedText, maxCharsByDepth[depth] || 12000);
+  const maxCharsByDepth = { rapido: 6000, medio: 10000, extenso: 16000 };
+  const trimmedText = cleanStudyTextForPrompt(combinedText, maxCharsByDepth[depth] || 10000);
   const activeModel = lastSuccessfulModel || preferredModel;
   const hasImageAttachments = inlineAttachments.some(a => a.inline_data?.mime_type?.startsWith('image/'));
 
@@ -531,28 +598,13 @@ async function processModuleRequest(moduleType) {
     return;
   }
 
-  if (inFlightModulePromises[moduleType]) {
-    renderTabSkeleton(moduleType);
-    showStatus(`Cargando ${moduleType.toUpperCase()}...`, 'info', true);
-    try {
-      const data = await inFlightModulePromises[moduleType];
-      if (data !== undefined && currentModule === moduleType) {
-        renderResult(moduleType, data);
-      }
-      hideStatus();
-    } catch (err) {
-      showStatus(`No se pudo cargar ${moduleType}: ${err.message}`, 'error', false);
-    }
-    return;
-  }
-
+  const subject = inferAutoSubject(cachedModulesData, uploadedFilesList);
+  const goal = el.goal.value.trim() || 'Estudio general';
+  const depth = el.depthSelect.value;
   const combinedText = getCombinedStudyText();
   const inlineAttachments = getInlineAttachmentsPayload();
   const apiKey = (localStorage.getItem('studyline_gemini_key') || el.apiKeyInput.value).trim();
   const preferredModel = lastSuccessfulModel || el.modelSelect.value.trim() || 'gemini-3.1-flash-lite';
-  const subject = inferAutoSubject(cachedModulesData, uploadedFilesList);
-  const goal = el.goal.value.trim() || 'Estudio general';
-  const depth = el.depthSelect.value;
 
   const summaryDerivedText = !combinedText && cachedModulesData.summary
     ? buildTextFromSummary(cachedModulesData.summary)
@@ -565,16 +617,40 @@ async function processModuleRequest(moduleType) {
   }
 
   renderTabSkeleton(moduleType);
+  showStatus(`Cargando ${moduleType.toUpperCase()}...`, 'info', true);
+
+  const pendingPromise = inFlightModulePromises[moduleType] || fetchWithModelFallback(
+    textToSend,
+    attachmentsToSend,
+    subject,
+    goal,
+    depth,
+    moduleType,
+    apiKey,
+    preferredModel,
+    false
+  );
+
+  const fallbackForType = moduleType === 'cards' ? buildFallbackCardsFromCache(subject) : null;
+  const waitMs = moduleType === 'cards' ? 4500 : 9000;
+
   try {
-    showStatus(`Cargando ${moduleType.toUpperCase()}...`, 'info', true);
-    const data = await fetchWithModelFallback(textToSend, attachmentsToSend, subject, goal, depth, moduleType, apiKey, preferredModel, true);
-    cachedModulesData[moduleType] = data;
-    if (currentModule === moduleType) {
-      renderResult(moduleType, data);
+    const data = await withTimeout(pendingPromise, waitMs, fallbackForType);
+    if (data !== null && data !== undefined) {
+      cachedModulesData[moduleType] = data;
+      if (currentModule === moduleType) {
+        renderResult(moduleType, data);
+      }
     }
     hideStatus();
   } catch (err) {
-    showStatus(`No se pudo cargar ${moduleType}: ${err.message}`, 'error', false);
+    if (fallbackForType && currentModule === moduleType) {
+      cachedModulesData[moduleType] = fallbackForType;
+      renderResult(moduleType, fallbackForType);
+      hideStatus();
+    } else {
+      showStatus(`No se pudo cargar ${moduleType}: ${err.message}`, 'error', false);
+    }
   }
 }
 
@@ -851,13 +927,13 @@ function sanitizeAndRenderMath(containerEl) {
   }
 }
 
-async function fetchModuleFromGemini(text, inlineAttachments, subject, goal, depth, moduleType, apiKey, model, timeoutMs = 20000) {
+async function fetchModuleFromGemini(text, inlineAttachments, subject, goal, depth, moduleType, apiKey, model, timeoutMs = 12000) {
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
 
   const depthLimits = {
     rapido: { summary: 4, formulas: 3, cards: 5, quiz: 5, oral: 3 },
-    medio: { summary: 5, formulas: 5, cards: 7, quiz: 6, oral: 4 },
-    extenso: { summary: 8, formulas: 7, cards: 11, quiz: 10, oral: 5 }
+    medio: { summary: 5, formulas: 5, cards: 6, quiz: 6, oral: 4 },
+    extenso: { summary: 8, formulas: 7, cards: 10, quiz: 10, oral: 5 }
   };
 
   const limits = depthLimits[depth] || depthLimits.medio;
@@ -878,16 +954,13 @@ async function fetchModuleFromGemini(text, inlineAttachments, subject, goal, dep
     inlineAttachments.forEach(att => contentParts.push(att));
   }
 
-  const effectiveTimeout = (moduleType === 'formulas' || moduleType === 'oral')
-    ? Math.min(timeoutMs, 14000)
-    : timeoutMs;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), effectiveTimeout);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   const maxTokensForModule =
     depth === 'extenso'
-      ? 4096
-      : (moduleType === 'summary' ? 2560 : 1792);
+      ? 3584
+      : (moduleType === 'summary' ? 2304 : 1536);
 
   try {
     const res = await fetch(endpoint, {
@@ -920,7 +993,7 @@ async function fetchModuleFromGemini(text, inlineAttachments, subject, goal, dep
     return JSON.parse(rawText);
   } catch (err) {
     clearTimeout(timer);
-    if (err.name === 'AbortError') throw new Error(`Tiempo agotado (${Math.round(effectiveTimeout / 1000)}s)`);
+    if (err.name === 'AbortError') throw new Error(`Tiempo agotado (${Math.round(timeoutMs / 1000)}s)`);
     throw err;
   }
 }
