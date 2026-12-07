@@ -341,7 +341,7 @@ textarea { resize: vertical; margin-bottom: 14px; }
 .concept-footer-relevance { font-size: 0.78rem; border-top: 1px solid var(--panel-border); padding-top: 10px; color: var(--text-main); }
 .concept-footer-relevance strong { color: var(--warning); }
 
-/* Apartado de Fórmulas */
+/* Apartado de Fórmulas y KaTeX */
 .formulas-list {
   display: flex;
   flex-direction: column;
@@ -387,29 +387,18 @@ textarea { resize: vertical; margin-bottom: 14px; }
   border: 1px solid var(--panel-border);
   border-radius: 10px;
   padding: 16px 18px;
-  font-family: "Cambria Math", "Times New Roman", Georgia, serif;
-  font-size: 1.22rem;
-  font-weight: 700;
+  font-size: 1.18rem;
   color: var(--success);
   overflow-x: auto;
   text-align: center;
-  letter-spacing: 0.01em;
 }
 
-.formula-expression-box sub,
-.formula-expression-box sup {
-  font-size: 0.72em;
-  line-height: 0;
-  position: relative;
-  vertical-align: baseline;
+.formula-expression-box .katex-display {
+  margin: 0;
 }
 
-.formula-expression-box sup {
-  top: -0.45em;
-}
-
-.formula-expression-box sub {
-  bottom: -0.22em;
+.katex {
+  font-size: 1.08em;
 }
 
 .formula-explanation {
@@ -586,6 +575,7 @@ textarea { resize: vertical; margin-bottom: 14px; }
   gap: 14px;
 }
 .skeleton-card { height: 150px; width: 100%; }
+
 /* Secciones detalladas dentro de cada tarjeta de fórmula */
 .formula-detail-block {
   display: flex;
@@ -646,7 +636,6 @@ textarea { resize: vertical; margin-bottom: 14px; }
 }
 
 .formula-var-symbol {
-  font-family: "Cambria Math", "Times New Roman", Georgia, serif;
   font-weight: 800;
   font-size: 0.96rem;
   color: var(--success);
@@ -678,4 +667,452 @@ textarea { resize: vertical; margin-bottom: 14px; }
 
 .formula-tip-box strong {
   color: var(--warning);
+}
+
+/* =========================================
+   BARRAS DE DESPLAZAMIENTO ADAPTABLES AL TEMA
+========================================= */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--panel-border) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.32);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+  transition: background-color 0.25s ease;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--primary);
+  background-clip: content-box;
+}
+
+:root ::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.28);
+  background-clip: content-box;
+}
+
+:root ::-webkit-scrollbar-thumb:hover {
+  background: var(--primary);
+  background-clip: content-box;
+}
+
+[data-theme="light"] ::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.32);
+  background-clip: content-box;
+}
+
+[data-theme="light"] ::-webkit-scrollbar-thumb:hover {
+  background: var(--primary);
+  background-clip: content-box;
+}
+
+[data-theme="vlss55"] {
+  scrollbar-color: rgba(16, 185, 129, 0.45) transparent;
+}
+
+[data-theme="vlss55"] ::-webkit-scrollbar-thumb {
+  background: rgba(16, 185, 129, 0.38);
+  background-clip: content-box;
+}
+
+[data-theme="vlss55"] ::-webkit-scrollbar-thumb:hover {
+  background: #10b981;
+  background-clip: content-box;
+}
+
+/* =========================================
+   ASISTENTE FLOTANTE ESTILO PIXEL RPG
+========================================= */
+.rpg-assistant-widget {
+  position: fixed;
+  right: 22px;
+  bottom: 18px;
+  z-index: 950;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  pointer-events: none;
+}
+
+.rpg-sprite-btn {
+  pointer-events: auto;
+  background: transparent;
+  border: none;
+  padding: 0;
+  margin: 0;
+  cursor: pointer;
+  outline: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  filter: drop-shadow(0 6px 10px rgba(0, 0, 0, 0.45));
+  transition: transform 0.2s ease, filter 0.25s ease;
+  animation: rpgIdleBob 2.8s ease-in-out infinite;
+}
+
+.rpg-sprite-btn:hover {
+  transform: translateY(-4px) scale(1.06);
+  filter: drop-shadow(0 10px 14px rgba(0, 0, 0, 0.55));
+}
+
+.rpg-sprite-btn:active {
+  transform: scale(0.95);
+}
+
+.rpg-sprite-img {
+  width: 64px;
+  height: auto;
+  display: block;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  user-select: none;
+}
+
+@keyframes rpgIdleBob {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-4px); }
+}
+
+.rpg-speech-bubble {
+  pointer-events: auto;
+  position: relative;
+  max-width: 265px;
+  min-width: 190px;
+  margin-bottom: 12px;
+  padding: 12px 24px 12px 14px;
+  border-radius: 12px;
+  background: var(--panel-bg);
+  border: 2px solid var(--panel-border);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.32);
+  color: var(--text-main);
+  animation: rpgBubblePop 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+[data-theme="vlss55"] .rpg-speech-bubble {
+  background: rgba(2, 16, 10, 0.92);
+  border-color: #10b981;
+  box-shadow: 0 0 18px rgba(16, 185, 129, 0.28);
+}
+
+.rpg-bubble-text {
+  margin: 0;
+  font-size: 0.83rem;
+  font-weight: 700;
+  line-height: 1.45;
+  color: var(--text-main);
+}
+
+.rpg-bubble-close {
+  position: absolute;
+  top: 6px;
+  right: 7px;
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  font-size: 0.72rem;
+  font-weight: 800;
+  cursor: pointer;
+  padding: 2px 4px;
+  line-height: 1;
+}
+
+.rpg-bubble-close:hover {
+  color: var(--primary);
+}
+
+.rpg-bubble-tail {
+  position: absolute;
+  right: 22px;
+  bottom: -8px;
+  width: 14px;
+  height: 14px;
+  background: var(--panel-bg);
+  border-right: 2px solid var(--panel-border);
+  border-bottom: 2px solid var(--panel-border);
+  transform: rotate(45deg);
+}
+
+[data-theme="vlss55"] .rpg-bubble-tail {
+  background: rgba(2, 16, 10, 0.92);
+  border-right-color: #10b981;
+  border-bottom-color: #10b981;
+}
+
+@keyframes rpgBubblePop {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@media (max-width: 640px) {
+  .rpg-assistant-widget {
+    right: 14px;
+    bottom: 14px;
+  }
+  .rpg-sprite-img {
+    width: 54px;
+  }
+  .rpg-speech-bubble {
+    max-width: 225px;
+    font-size: 0.78rem;
+  }
+}
+
+.rpg-assistant-widget.falling-away {
+  pointer-events: none;
+  animation: rpgFallDown 0.85s cubic-bezier(0.36, 0, 0.66, -0.56) forwards;
+}
+
+.rpg-assistant-widget.falling-away .rpg-speech-bubble {
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+
+@keyframes rpgFallDown {
+  0% {
+    transform: translateY(0) rotate(0deg);
+    opacity: 1;
+  }
+  25% {
+    transform: translateY(-10px) rotate(-5deg);
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(130vh) rotate(24deg);
+    opacity: 0;
+  }
+}
+
+.rpg-assistant-widget.returning-in {
+  animation: rpgReturnIn 0.55s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes rpgReturnIn {
+  0% {
+    transform: translateY(120vh) rotate(-14deg);
+    opacity: 0;
+  }
+  75% {
+    transform: translateY(-6px) rotate(2deg);
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(0) rotate(0deg);
+    opacity: 1;
+  }
+}
+
+.rpg-restore-btn {
+  position: fixed;
+  right: 22px;
+  bottom: 18px;
+  z-index: 940;
+  background: var(--panel-bg);
+  color: var(--text-main);
+  border: 1px solid var(--panel-border);
+  border-radius: 999px;
+  padding: 8px 14px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35);
+  transition: transform 0.2s ease, border-color 0.2s ease, color 0.2s ease;
+}
+
+.rpg-restore-btn:hover {
+  transform: translateY(-2px);
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+[data-theme="vlss55"] .rpg-restore-btn {
+  background: rgba(2, 16, 10, 0.92);
+  border-color: #10b981;
+  color: #34d399;
+}
+
+/* =========================================
+   MODO DESCANSO (5 MINUTOS + RÍOS EN BOSQUES)
+========================================= */
+.break-mode-btn {
+  background: rgba(16, 185, 129, 0.14);
+  color: var(--success);
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  padding: 6px 12px;
+  border-radius: 10px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: transform 0.2s ease, background-color 0.25s ease, box-shadow 0.25s ease;
+}
+
+.break-mode-btn:hover {
+  background: rgba(16, 185, 129, 0.24);
+  transform: translateY(-1px);
+  box-shadow: 0 4px 14px rgba(16, 185, 129, 0.25);
+}
+
+body.in-break-mode .render-header,
+body.in-break-mode .render-app-layout,
+body.in-break-mode .rpg-assistant-widget,
+body.in-break-mode .rpg-restore-btn,
+body.in-break-mode #matrixCanvas {
+  opacity: 0 !important;
+  pointer-events: none !important;
+  visibility: hidden !important;
+}
+
+.break-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  overflow: hidden;
+  background: radial-gradient(circle at 50% 25%, #0f3d2e 0%, #061c16 55%, #020b09 100%);
+  animation: breakFadeIn 0.8s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.break-overlay[hidden] {
+  display: none !important;
+}
+
+.break-nature-img,
+.break-nature-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+}
+
+.break-nature-canvas {
+  z-index: 0;
+}
+
+.break-nature-img {
+  z-index: 1;
+  opacity: 0;
+  transform: scale(1.06);
+  image-rendering: -webkit-optimize-contrast;
+  transition:
+    opacity 1.6s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 13s ease-out;
+  will-change: opacity, transform;
+}
+
+.break-nature-img.img-ready.active {
+  opacity: 1;
+  transform: scale(1);
+  z-index: 2;
+}
+
+.break-overlay-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  background: radial-gradient(circle at center, rgba(4, 18, 12, 0.22) 0%, rgba(2, 10, 8, 0.62) 100%);
+}
+
+.break-center-card {
+  position: relative;
+  z-index: 4;
+  max-width: 440px;
+  width: 100%;
+  text-align: center;
+  padding: 32px 26px;
+  border-radius: 22px;
+  background: rgba(8, 20, 16, 0.54);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+  color: #f8fafc;
+}
+
+.break-pill {
+  display: inline-block;
+  font-size: 0.7rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.22);
+  color: #6ee7b7;
+  border: 1px solid rgba(110, 231, 183, 0.35);
+  margin-bottom: 12px;
+}
+
+.break-title {
+  font-size: 1.45rem;
+  font-weight: 800;
+  margin-bottom: 6px;
+  color: #ffffff;
+}
+
+.break-subtitle {
+  font-size: 0.86rem;
+  color: rgba(241, 245, 249, 0.82);
+  line-height: 1.5;
+  margin-bottom: 20px;
+}
+
+.break-timer-display {
+  font-size: 3.6rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
+  color: #ffffff;
+  text-shadow: 0 4px 24px rgba(16, 185, 129, 0.45);
+  margin-bottom: 22px;
+}
+
+.break-exit-btn {
+  background: rgba(255, 255, 255, 0.12);
+  color: #f8fafc;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  padding: 10px 20px;
+  border-radius: 12px;
+  font-size: 0.85rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 0.25s ease, transform 0.2s ease;
+}
+
+.break-exit-btn:hover {
+  background: rgba(255, 255, 255, 0.22);
+  transform: translateY(-1px);
+}
+
+@keyframes breakFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }

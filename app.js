@@ -661,49 +661,86 @@ el.imageFiles.addEventListener('change', (e) => {
 
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
-// Limpia notación LaTeX o bloques de código en texto plano
-function sanitizeFormulaText(str = '') {
+/* =========================================
+   BLINDAJE Y RENDERIZADO DE FÓRMULAS (KATEX)
+========================================= */
+function escapeHtmlBasic(str = '') {
   return String(str)
-    .replace(/```[a-z]*\n?/gi, '')
-    .replace(/```/g, '')
-    .replace(/\$\$/g, '')
-    .replace(/\$/g, '')
-    .replace(/\\text\{([^}]*)\}/g, '$1')
-    .replace(/\\mathrm\{([^}]*)\}/g, '$1')
-    .replace(/\\sqrt\{([^}]*)\}/g, '√($1)')
-    .replace(/\\frac\{([^}]*)\}\{([^}]*)\}/g, '($1) / ($2)')
-    .replace(/\\cdot/g, '·')
-    .replace(/\\times/g, '×')
-    .replace(/\\div/g, '÷')
-    .replace(/\\neq/g, '≠')
-    .replace(/\\approx/g, '≈')
-    .replace(/\\leq/g, '≤')
-    .replace(/\\geq/g, '≥')
-    .replace(/\\Delta/g, 'Δ')
-    .replace(/\\delta/g, 'δ')
-    .replace(/\\pi/g, 'π')
-    .replace(/\\theta/g, 'θ')
-    .replace(/\\alpha/g, 'α')
-    .replace(/\\beta/g, 'β')
-    .replace(/\\sum/g, '∑')
-    .replace(/\\int/g, '∫')
-    .trim();
-}
-
-// Convierte subíndices (_x, _(x)) y exponentes (^2, ^(x)) a HTML limpio (<sub> y <sup>)
-function formatFormulaHtml(str = '') {
-  const clean = sanitizeFormulaText(str)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');
+}
 
-  return clean
-    .replace(/\^\{([^}]+)\}/g, '<sup>$1</sup>')
-    .replace(/\^\(([^)]+)\)/g, '<sup>$1</sup>')
-    .replace(/\^([a-zA-Z0-9]+)/g, '<sup>$1</sup>')
-    .replace(/_\{([^}]+)\}/g, '<sub>$1</sub>')
-    .replace(/_\(([^)]+)\)/g, '<sub>$1</sub>')
-    .replace(/_([a-zA-Z0-9,]+)/g, '<sub>$1</sub>');
+function normalizeMathString(str = '', forceBlock = false) {
+  let clean = String(str)
+    .replace(/```(?:latex|math|tex)?\s*/gi, '')
+    .replace(/```/g, '')
+    .replace(/`+(\$\$[\s\S]*?\$\$|\$[^$\n]+?\$)`+/g, '$1')
+    .replace(/\\\[([\s\S]*?)\\\]/g, '$$$$$1$$$$')
+    .replace(/\\\(([\s\S]*?)\\\)/g, '$$$1$$')
+    .trim();
+
+  if (forceBlock && clean && !clean.includes('$')) {
+    clean = `$$${clean}$$`;
+  }
+  return clean;
+}
+
+function formatMathTextHtml(str = '', forceBlock = false) {
+  return escapeHtmlBasic(normalizeMathString(str, forceBlock));
+}
+
+function sanitizeAndRenderMath(containerEl) {
+  if (!containerEl) return;
+
+  // 1. Extraer cualquier fórmula que haya quedado dentro de <code> o <pre>
+  containerEl.querySelectorAll('pre, code').forEach((codeBlock) => {
+    const raw = codeBlock.textContent.trim();
+    const looksLikeLatex =
+      /^(\$\$[\s\S]+\$\$|\$[^$\n]+\$|\\\[[\s\S]+\\\]|\\\([\s\S]+\\\))$/.test(raw) ||
+      /\\(frac|sqrt|sum|int|lim|alpha|beta|theta|pi|cdot|times|leq|geq|neq|approx|vec|hat|bar|left|right)\b/.test(raw);
+
+    if (looksLikeLatex) {
+      const span = document.createElement('span');
+      const cleaned = raw.replace(/^```(?:latex|math|tex)?\s*/i, '').replace(/```$/i, '').trim();
+      span.textContent = cleaned.startsWith('$') ? cleaned : `$$${cleaned}$$`;
+      codeBlock.replaceWith(span);
+    }
+  });
+
+  // 2. Normalizar delimitadores en nodos de texto sin romper eventos del DOM
+  const walker = document.createTreeWalker(containerEl, NodeFilter.SHOW_TEXT, null);
+  const textNodes = [];
+  let currentNode;
+  while ((currentNode = walker.nextNode())) {
+    const parentTag = currentNode.parentElement?.tagName;
+    if (parentTag !== 'SCRIPT' && parentTag !== 'STYLE' && parentTag !== 'TEXTAREA') {
+      textNodes.push(currentNode);
+    }
+  }
+
+  textNodes.forEach((node) => {
+    const val = node.nodeValue;
+    if (val && (val.includes('`') || val.includes('\\[') || val.includes('\\('))) {
+      node.nodeValue = val
+        .replace(/`+(\$\$[\s\S]*?\$\$|\$[^$\n]+?\$)`+/g, '$1')
+        .replace(/\\\[([\s\S]*?)\\\]/g, '$$$$$1$$$$')
+        .replace(/\\\(([\s\S]*?)\\\)/g, '$$$1$$');
+    }
+  });
+
+  // 3. Renderizar con KaTeX
+  if (typeof renderMathInElement === 'function') {
+    renderMathInElement(containerEl, {
+      delimiters: [
+        { left: '$$', right: '$$', display: true },
+        { left: '$', right: '$', display: false }
+      ],
+      throwOnError: false,
+      strict: false,
+      ignoredTags: ['script', 'noscript', 'style', 'textarea']
+    });
+  }
 }
 
 async function fetchModuleFromGemini(text, inlineAttachments, subject, goal, depth, moduleType, apiKey, model, timeoutMs = 35000) {
@@ -717,11 +754,11 @@ async function fetchModuleFromGemini(text, inlineAttachments, subject, goal, dep
 
   const limits = depthLimits[depth] || depthLimits.medio;
   const formulaInstruction =
-    'Escribe TODAS las fórmulas de forma fiel al documento usando símbolos matemáticos estándar (², ³, √, ×, ÷, ·, =, ≠, ≈, Δ, δ, π, θ, α, β, ∑, ∫, ṁ, Q̇, Ẇ). Conserva los nombres de subíndices tal como aparecen en el material (por ejemplo: _entreada,masa, _mi, _e, _i) y usa ^ para exponentes (por ejemplo: v_i^2 / 2). Cuida siempre la ortografía y acentuación en español. PROHIBIDO usar sintaxis LaTeX (nada de \\frac, \\sqrt, \\text, \\left, \\right ni signos $ o $$) y PROHIBIDO usar formato de código.';
+    'REGLAS ESTRICTAS PARA FÓRMULAS MATEMÁTICAS: Escribe TODAS las ecuaciones, símbolos, subíndices y expresiones matemáticas en LaTeX válido usando EXCLUSIVAMENTE $...$ para fórmulas en línea y $$...$$ para fórmulas principales en bloque. Conserva fielmente todos los subíndices y exponentes del documento original (por ejemplo: $E_{\\text{entrada,masa}}$, $v_i^2 / 2$, $\\dot{m}$, $\\dot{Q}$, $\\dot{W}$). PROHIBIDO envolver fórmulas en comillas invertidas (`...`), bloques de código (```latex o ```), ni usar \\(...\\) o \\[...\\]. Cuida siempre la ortografía y acentuación en español.';
 
   const prompts = {
     summary: `Genera un análisis completo sobre "${subject}" (Objetivo: ${goal}). ${formulaInstruction} Devuelve ÚNICAMENTE un objeto JSON válido con este formato estricto: {"generalSummary": "Un párrafo completo y detallado explicando el resumen general del tema y su contexto principal.", "concepts": [{"title": "Nombre del Concepto", "desc": "Descripción detallada", "relevance": "Por qué es importante"}], con exactamente ${limits.summary} conceptos clave. Sin texto adicional ni formato markdown extra.`,
-    formulas: `Analiza exhaustivamente el material de estudio, imágenes y diapositivas de "${subject}". Extrae ÚNICAMENTE las fórmulas matemáticas, físicas, químicas, financieras o expresiones técnicas formales que aparezcan en el documento, respetando tal cual la notación y subíndices del original. ${formulaInstruction} Si el documento NO contiene ninguna fórmula o ecuación, devuelve ÚNICAMENTE un array JSON vacío: []. Si SÍ hay fórmulas, devuelve ÚNICAMENTE un array JSON válido con este formato estricto: [{"name": "Nombre exacto de la fórmula", "formula": "Expresión fiel al documento", "explanation": "Explicación profunda y paso a paso de qué representa físicamente o matemáticamente cada término de la ecuación, cómo se relacionan entre sí y por qué se formula así", "whenToUse": "En qué situaciones, problemas o condiciones específicas se aplica esta fórmula (por ejemplo: sistemas abiertos, flujo estacionario, régimen transitorio, etc.)", "variables": [{"symbol": "Símbolo exacto con subíndices (ej. E_entreada,masa)", "meaning": "Qué representa", "units": "Unidades típicas en el SI o sistema correspondiente (ej. kJ, m/s, kg)"}], "exampleTip": "Ejemplo breve de aplicación o consejo clave para evitar errores al despejarla o sustituir valores"}]. Sin texto adicional ni markdown.`,
+    formulas: `Analiza exhaustivamente el material de estudio, imágenes y diapositivas de "${subject}". Extrae ÚNICAMENTE las fórmulas matemáticas, físicas, químicas, financieras o expresiones técnicas formales que aparezcan en el documento, respetando tal cual la notación y subíndices del original. ${formulaInstruction} Si el documento NO contiene ninguna fórmula o ecuación, devuelve ÚNICAMENTE un array JSON vacío: []. Si SÍ hay fórmulas, devuelve ÚNICAMENTE un array JSON válido con este formato estricto: [{"name": "Nombre exacto de la fórmula", "formula": "$$Expresión LaTeX fiel al documento$$", "explanation": "Explicación profunda y paso a paso de qué representa físicamente o matemáticamente cada término de la ecuación, cómo se relacionan entre sí y por qué se formula así", "whenToUse": "En qué situaciones, problemas o condiciones específicas se aplica esta fórmula (por ejemplo: sistemas abiertos, flujo estacionario, régimen transitorio, etc.)", "variables": [{"symbol": "$Símbolo exacto en LaTeX$", "meaning": "Qué representa", "units": "Unidades típicas en el SI o sistema correspondiente (ej. kJ, m/s, kg)"}], "exampleTip": "Ejemplo breve de aplicación o consejo clave para evitar errores al despejarla o sustituir valores"}]. Sin texto adicional ni markdown.`,
     cards: `Genera ${limits.cards} tarjetas de estudio detalladas para "${subject}". ${formulaInstruction} Devuelve ÚNICAMENTE un array JSON válido de objetos: [{"front": "Pregunta, Concepto o Fórmula", "back": "Respuesta, Definición o Explicación"}]. Sin texto adicional.`,
     quiz: `Genera ${limits.quiz} preguntas completas de opción múltiple sobre "${subject}". ${formulaInstruction} Devuelve ÚNICAMENTE un array JSON válido de objetos: [{"id": 0, "question": "Pregunta", "options": ["Opción A", "Opción B", "Opción C", "Opción D"], "answer": "Opción exacta"}]. Sin texto adicional.`,
     oral: `Genera ${limits.oral} preguntas abiertas profundas para examen oral sobre "${subject}". ${formulaInstruction} Devuelve ÚNICAMENTE un array JSON válido de objetos con este formato estricto: [{"id": 0, "question": "Pregunta detallada", "keyPoints": ["Punto clave 1", "Punto clave 2", "Punto clave 3"], "keywords": ["palabra1", "palabra2"]}]. Sin texto adicional.`
@@ -775,7 +812,7 @@ async function renderResult(type, data) {
   if (type === 'summary') {
     el.resultTitle.textContent = 'Resumen y Conceptos Clave';
 
-    const generalSummaryText = data.generalSummary || 'Resumen general no disponible.';
+    const generalSummaryText = formatMathTextHtml(data.generalSummary || 'Resumen general no disponible.');
     const conceptsList = data.concepts || (Array.isArray(data) ? data : []);
 
     let html = `
@@ -800,12 +837,14 @@ async function renderResult(type, data) {
     `;
 
     conceptsList.forEach(item => {
-      const title = item.title || 'Concepto';
-      const desc = item.desc || item;
-      const relevance = item.relevance || 'Fundamental para el examen.';
+      const rawTitle = item.title || 'Concepto';
+      const rawDesc = typeof item.desc === 'string' ? item.desc : (typeof item === 'string' ? item : '');
+      const title = formatMathTextHtml(rawTitle);
+      const desc = formatMathTextHtml(rawDesc);
+      const relevance = formatMathTextHtml(item.relevance || 'Fundamental para el examen.');
 
       html += `
-        <div class="concept-card" data-search="${title.toLowerCase()} ${desc.toLowerCase()}">
+        <div class="concept-card" data-search="${escapeHtmlBasic(rawTitle.toLowerCase())} ${escapeHtmlBasic(rawDesc.toLowerCase())}">
           <div>
             <div class="concept-card-header">
               <div class="concept-title">${title}</div>
@@ -835,6 +874,7 @@ async function renderResult(type, data) {
     `;
 
     el.view.innerHTML = html;
+    sanitizeAndRenderMath(el.view);
 
     document.getElementById('conceptSearch')?.addEventListener('input', (e) => {
       const query = e.target.value.toLowerCase();
@@ -862,11 +902,11 @@ async function renderResult(type, data) {
 
     let html = `<div class="formulas-list">`;
     formulasList.forEach((f, idx) => {
-      const name = sanitizeFormulaText(f.name || `Fórmula ${idx + 1}`);
-      const exprHtml = formatFormulaHtml(f.formula || '');
-      const explanation = formatFormulaHtml(f.explanation || '');
-      const whenToUse = formatFormulaHtml(f.whenToUse || '');
-      const exampleTip = formatFormulaHtml(f.exampleTip || '');
+      const name = formatMathTextHtml(f.name || `Fórmula ${idx + 1}`);
+      const exprHtml = formatMathTextHtml(f.formula || '', true);
+      const explanation = formatMathTextHtml(f.explanation || '');
+      const whenToUse = formatMathTextHtml(f.whenToUse || '');
+      const exampleTip = formatMathTextHtml(f.exampleTip || '');
 
       let variablesHtml = '';
       if (Array.isArray(f.variables) && f.variables.length > 0) {
@@ -874,20 +914,24 @@ async function renderResult(type, data) {
           <div class="formula-variables-box">
             <div class="formula-section-label">📌 Desglose de Variables y Unidades</div>
             <div class="formula-vars-grid">
-              ${f.variables.map(v => `
-                <div class="formula-var-item">
-                  <span class="formula-var-symbol">${formatFormulaHtml(v.symbol || '')}</span>
-                  <span class="formula-var-meaning">${formatFormulaHtml(v.meaning || '')}</span>
-                  ${v.units ? `<span class="formula-var-units">[${sanitizeFormulaText(v.units)}]</span>` : ''}
-                </div>
-              `).join('')}
+              ${f.variables.map(v => {
+                const sym = String(v.symbol || '').trim();
+                const formattedSym = sym ? (sym.includes('$') ? formatMathTextHtml(sym) : formatMathTextHtml(`$${sym}$`)) : '';
+                return `
+                  <div class="formula-var-item">
+                    <span class="formula-var-symbol">${formattedSym}</span>
+                    <span class="formula-var-meaning">${formatMathTextHtml(v.meaning || '')}</span>
+                    ${v.units ? `<span class="formula-var-units">[${formatMathTextHtml(v.units)}]</span>` : ''}
+                  </div>
+                `;
+              }).join('')}
             </div>
           </div>
         `;
       } else if (typeof f.variables === 'string' && f.variables.trim()) {
         variablesHtml = `
           <div class="formula-variables">
-            <strong>Variables:</strong> ${formatFormulaHtml(f.variables)}
+            <strong>Variables:</strong> ${formatMathTextHtml(f.variables)}
           </div>
         `;
       }
@@ -925,6 +969,7 @@ async function renderResult(type, data) {
     });
     html += `</div>`;
     el.view.innerHTML = html;
+    sanitizeAndRenderMath(el.view);
 
   } else if (type === 'cards') {
     el.resultTitle.textContent = 'Tarjetas Flashcards';
@@ -947,12 +992,12 @@ async function renderResult(type, data) {
             <div class="fc-card-inner">
               <div class="fc-card-front">
                 <span class="fc-badge fc-badge-front">Pregunta / Concepto</span>
-                <div class="fc-main-text">${formatFormulaHtml(c.front)}</div>
+                <div class="fc-main-text">${formatMathTextHtml(c.front)}</div>
                 <span class="fc-hint-flip">Toca para ver respuesta</span>
               </div>
               <div class="fc-card-back">
                 <span class="fc-badge fc-badge-back">Respuesta Correcta</span>
-                <div class="fc-main-text">${formatFormulaHtml(c.back)}</div>
+                <div class="fc-main-text">${formatMathTextHtml(c.back)}</div>
                 <span class="fc-hint-flip">Toca para volver</span>
               </div>
             </div>
@@ -966,6 +1011,8 @@ async function renderResult(type, data) {
           </div>
         </div>
       `;
+
+      sanitizeAndRenderMath(el.view);
 
       const card3d = document.getElementById('fcCard3d');
       const flipBtn = document.getElementById('flipCardBtn');
@@ -995,15 +1042,15 @@ async function renderResult(type, data) {
       html += `
         <div class="quiz-question-card" id="qCard-${i}">
           <span class="quiz-q-tag">Pregunta ${i + 1} de ${data.length}</span>
-          <p class="quiz-q-title">${i + 1}. ${formatFormulaHtml(q.question)}</p>
+          <p class="quiz-q-title">${i + 1}. ${formatMathTextHtml(q.question)}</p>
       `;
       q.options.forEach((opt, optIdx) => {
         const letter = letters[optIdx] || String.fromCharCode(65 + optIdx);
         html += `
           <label class="quiz-option-label" id="label-q${i}-${optIdx}">
-            <input type="radio" name="q${i}" value="${opt}" data-qid="${i}" data-correct="${encodeURIComponent(q.answer)}">
+            <input type="radio" name="q${i}" value="${escapeHtmlBasic(opt)}" data-qid="${i}" data-correct="${encodeURIComponent(q.answer)}">
             <div class="quiz-letter-badge">${letter}</div>
-            <span>${formatFormulaHtml(opt)}</span>
+            <span>${formatMathTextHtml(opt)}</span>
           </label>
         `;
       });
@@ -1019,6 +1066,7 @@ async function renderResult(type, data) {
     </div>`;
 
     el.view.innerHTML = html;
+    sanitizeAndRenderMath(el.view);
 
     el.view.querySelectorAll('input[type="radio"]').forEach(input => {
       input.addEventListener('change', () => {
@@ -1055,9 +1103,10 @@ async function renderResult(type, data) {
               r.closest('.quiz-option-label').style.borderColor = 'var(--success)';
             }
           });
-          feedbackBox.innerHTML = `<span style="color: var(--danger);">❌ Respuesta correcta: <strong>${formatFormulaHtml(correctVal)}</strong></span>`;
+          feedbackBox.innerHTML = `<span style="color: var(--danger);">❌ Respuesta correcta: <strong>${formatMathTextHtml(correctVal)}</strong></span>`;
         }
         feedbackBox.hidden = false;
+        sanitizeAndRenderMath(feedbackBox);
       });
 
       const pct = Math.round((score / data.length) * 100);
@@ -1081,12 +1130,12 @@ async function renderResult(type, data) {
             <button id="speakQuestionBtn" style="background:transparent; border:none; color:var(--text-muted); cursor:pointer; font-size:1rem;" title="Escuchar">🔊</button>
           </div>
 
-          <h2 class="oral-question-title">${formatFormulaHtml(q.question)}</h2>
+          <h2 class="oral-question-title">${formatMathTextHtml(q.question)}</h2>
 
           <div class="oral-points-box">
             <div class="oral-points-title">✦ Puntos clave esperados:</div>
             <ul class="oral-points-list">
-              ${(q.keyPoints || q.keywords || []).map(point => `<li>${formatFormulaHtml(point)}</li>`).join('')}
+              ${(q.keyPoints || q.keywords || []).map(point => `<li>${formatMathTextHtml(point)}</li>`).join('')}
             </ul>
           </div>
 
@@ -1111,8 +1160,10 @@ async function renderResult(type, data) {
         </div>
       `;
 
+      sanitizeAndRenderMath(el.view);
+
       document.getElementById('speakQuestionBtn').onclick = () => {
-        const u = new SpeechSynthesisUtterance(q.question);
+        const u = new SpeechSynthesisUtterance(q.question.replace(/\$/g, ''));
         u.lang = 'es-ES';
         window.speechSynthesis.speak(u);
       };
@@ -1153,8 +1204,9 @@ async function renderResult(type, data) {
         });
 
         const scorePct = Math.round((matchedPoints.length / points.length) * 100);
+        const feedbackContainer = document.getElementById('oralFeedbackContainer');
 
-        document.getElementById('oralFeedbackContainer').innerHTML = `
+        feedbackContainer.innerHTML = `
           <div class="oral-feedback-card">
             <h3 style="font-size: 0.92rem; font-weight: 700; margin-bottom: 6px; color: var(--primary);">
               Evaluación (${scorePct}% de cobertura)
@@ -1162,12 +1214,13 @@ async function renderResult(type, data) {
             <ul style="margin-top: 4px; padding-left: 16px; font-size: 0.8rem;">
               ${points.map(p => {
                 const found = matchedPoints.includes(p);
-                return `<li style="color: ${found ? 'var(--success)' : 'var(--warning)'};">${found ? '✓' : '✗'} ${formatFormulaHtml(p)}</li>`;
+                return `<li style="color: ${found ? 'var(--success)' : 'var(--warning)'};">${found ? '✓' : '✗'} ${formatMathTextHtml(p)}</li>`;
               }).join('')}
             </ul>
           </div>
         `;
-        document.getElementById('oralFeedbackContainer').scrollIntoView({ behavior: 'smooth' });
+        sanitizeAndRenderMath(feedbackContainer);
+        feedbackContainer.scrollIntoView({ behavior: 'smooth' });
       };
 
       document.getElementById('nextOralBtn').onclick = () => {
@@ -1381,3 +1434,779 @@ window.addEventListener('resize', () => {
     matrixCanvas.height = window.innerHeight;
   }
 });
+
+/* =========================================
+   ASISTENTE ESTILO SIGNERY — CLICS + AUDIOS
+========================================= */
+function startRpgAssistant() {
+  const assistantWidget = document.getElementById('rpgAssistantWidget');
+  const speechBubble = document.getElementById('rpgSpeechBubble');
+  const bubbleText = document.getElementById('rpgBubbleText');
+  const closeBtn = document.getElementById('rpgBubbleClose');
+  const spriteBtn = document.getElementById('rpgSpriteBtn');
+  const genButton = document.getElementById('genBtn');
+  const resultCard = document.getElementById('resultCard');
+  const saveTopicBtn = document.getElementById('saveTopicBtn');
+  const secretVlssBtnEl = document.getElementById('secretVlssBtn');
+  const filesInput = document.getElementById('files');
+  const imageFilesInput = document.getElementById('imageFiles');
+  const viewContainer = document.getElementById('view');
+
+  const dropAudioEl = document.getElementById('rpgDropAudio');
+  const readyAudioEl = document.getElementById('rpgReadyAudio');
+  const generatingAudioEl = document.getElementById('rpgGeneratingAudio');
+  const cardsMasteredAudioEl = document.getElementById('rpgCardsMasteredAudio');
+  const quizGreatAudioEl = document.getElementById('rpgQuizGreatAudio');
+  const quizFailAudioEl = document.getElementById('rpgQuizFailAudio');
+  const restoreAudioEl = document.getElementById('rpgRestoreAudio');
+  const emptyInputAudioEl = document.getElementById('rpgEmptyInputAudio');
+
+  const clickAudios = [
+    document.getElementById('rpgClickAudio0'),
+    document.getElementById('rpgClickAudio1'),
+    document.getElementById('rpgClickAudio2'),
+    document.getElementById('rpgClickAudio3'),
+    document.getElementById('rpgClickAudio4')
+  ];
+
+  if (!assistantWidget || !speechBubble || !bubbleText) return;
+
+  let dismissBtn = document.getElementById('rpgDismissBtn');
+  if (!dismissBtn && spriteBtn && spriteBtn.parentElement) {
+    dismissBtn = document.createElement('button');
+    dismissBtn.type = 'button';
+    dismissBtn.id = 'rpgDismissBtn';
+    dismissBtn.title = 'Quitar asistente';
+    dismissBtn.textContent = '✕';
+    dismissBtn.style.cssText = [
+      'pointer-events: auto;',
+      'position: relative;',
+      'align-self: flex-end;',
+      'margin-bottom: 4px;',
+      'background: var(--panel-bg);',
+      'color: var(--text-muted);',
+      'border: 1px solid var(--panel-border);',
+      'border-radius: 999px;',
+      'width: 20px;',
+      'height: 20px;',
+      'font-size: 0.68rem;',
+      'font-weight: 800;',
+      'line-height: 1;',
+      'cursor: pointer;',
+      'display: inline-flex;',
+      'align-items: center;',
+      'justify-content: center;',
+      'opacity: 0.8;',
+      'transition: transform 0.15s ease, color 0.2s ease, opacity 0.2s ease;'
+    ].join('');
+    dismissBtn.addEventListener('mouseenter', () => {
+      dismissBtn.style.opacity = '1';
+      dismissBtn.style.color = 'var(--danger)';
+      dismissBtn.style.transform = 'scale(1.1)';
+    });
+    dismissBtn.addEventListener('mouseleave', () => {
+      dismissBtn.style.opacity = '0.8';
+      dismissBtn.style.color = 'var(--text-muted)';
+      dismissBtn.style.transform = 'scale(1)';
+    });
+    assistantWidget.insertBefore(dismissBtn, spriteBtn);
+  }
+
+  let restoreBtn = document.getElementById('restoreRpgBtn');
+  if (!restoreBtn) {
+    restoreBtn = document.createElement('button');
+    restoreBtn.type = 'button';
+    restoreBtn.id = 'restoreRpgBtn';
+    restoreBtn.className = 'rpg-restore-btn';
+    restoreBtn.textContent = '🪧 Regresar cartel';
+    restoreBtn.title = 'Regresar al asistente';
+    restoreBtn.hidden = true;
+    restoreBtn.style.display = 'none';
+    document.body.appendChild(restoreBtn);
+  }
+
+  const signeryClickInteractions = [
+    {
+      text: '(¡Hola, pequeño! La verdadera pista para el examen estaba en repasar tus apuntes... o el pasto se pondrá verde de envidia).',
+      audioIndex: 0
+    },
+    {
+      text: '(¡Sí! Exactamente así. Sigue leyendo el resumen y verás que todo encaja).',
+      audioIndex: 1
+    },
+    {
+      text: '(¡Sonríe de nuevo! Ya llevas buen avance; dale un vistazo a las tarjetas antes de cerrar).',
+      audioIndex: 2
+    },
+    {
+      text: '(Casi siempre la respuesta está en entender el concepto, no en memorizarlo a ciegas).',
+      audioIndex: 3
+    },
+    {
+      text: '(¡Oye, solo estoy intentando ayudar! No me mires como si fuera un letrero cualquiera).',
+      audioIndex: 4
+    }
+  ];
+
+  let typingTimer = null;
+  let autoHideTimer = null;
+  let dropStopTimer = null;
+  let isGeneratingStudy = false;
+  let isDismissing = false;
+  let announcedAllMastered = false;
+  let spriteClickCount = 0;
+
+  function stopAllClickAudios() {
+    clickAudios.forEach((aud) => {
+      if (aud) {
+        aud.pause();
+        aud.currentTime = 0;
+      }
+    });
+  }
+
+  function playAudioClip(audioEl, maxDurationMs = 0) {
+    const sourceEl = audioEl?.querySelector('source');
+    const audioSrc = audioEl?.currentSrc || sourceEl?.getAttribute('src') || '';
+    if (!audioEl || !audioSrc || audioEl.error) return;
+
+    try {
+      if (audioEl.readyState < 2) {
+        audioEl.load();
+      }
+      audioEl.pause();
+      audioEl.currentTime = 0;
+      audioEl.volume = 1;
+      const promise = audioEl.play();
+      if (promise && typeof promise.catch === 'function') {
+        promise.catch((err) => {
+          console.warn(`No se pudo reproducir ${audioSrc}:`, err);
+        });
+      }
+
+      if (maxDurationMs > 0) {
+        clearTimeout(dropStopTimer);
+        dropStopTimer = setTimeout(() => {
+          audioEl.pause();
+          audioEl.currentTime = 0;
+        }, maxDurationMs);
+      }
+    } catch (e) {
+      console.warn('Error al reproducir clip de audio:', e);
+    }
+  }
+
+  function hideBubble() {
+    clearInterval(typingTimer);
+    clearTimeout(autoHideTimer);
+    speechBubble.hidden = true;
+    speechBubble.style.display = 'none';
+  }
+
+  function dismissAssistantWithFall() {
+    if (isDismissing) return;
+    isDismissing = true;
+    stopAllClickAudios();
+    hideBubble();
+    playAudioClip(dropAudioEl, 2000);
+    assistantWidget.classList.remove('returning-in');
+    assistantWidget.classList.add('falling-away');
+
+    setTimeout(() => {
+      assistantWidget.style.display = 'none';
+      if (restoreBtn) {
+        restoreBtn.hidden = false;
+        restoreBtn.style.display = 'inline-flex';
+      }
+    }, 860);
+  }
+
+  function restoreAssistantCartel() {
+    if (!isDismissing) return;
+    isDismissing = false;
+
+    if (restoreBtn) {
+      restoreBtn.hidden = true;
+      restoreBtn.style.display = 'none';
+    }
+
+    assistantWidget.classList.remove('falling-away');
+    assistantWidget.classList.remove('returning-in');
+    assistantWidget.style.display = 'flex';
+
+    void assistantWidget.offsetWidth;
+    assistantWidget.classList.add('returning-in');
+
+    playAudioClip(restoreAudioEl);
+    showBubbleText('(¡Aquí estoy de vuelta! No me deshago tan fácil).', 7000);
+
+    setTimeout(() => {
+      assistantWidget.classList.remove('returning-in');
+    }, 600);
+  }
+
+  function showBubbleText(message, autoHideMs = 8000) {
+    if (!message || isDismissing) return;
+    clearInterval(typingTimer);
+    clearTimeout(autoHideTimer);
+
+    speechBubble.hidden = false;
+    speechBubble.style.display = 'block';
+    bubbleText.textContent = '';
+
+    let i = 0;
+    typingTimer = setInterval(() => {
+      bubbleText.textContent += message.charAt(i);
+      i += 1;
+      if (i >= message.length) {
+        clearInterval(typingTimer);
+        bubbleText.textContent = message;
+      }
+    }, 20);
+
+    if (autoHideMs > 0) {
+      autoHideTimer = setTimeout(() => {
+        if (!isGeneratingStudy) {
+          hideBubble();
+        }
+      }, autoHideMs);
+    }
+  }
+
+  dismissBtn?.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dismissAssistantWithFall();
+  });
+
+  restoreBtn?.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    restoreAssistantCartel();
+  });
+
+  closeBtn?.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    hideBubble();
+  });
+
+  spriteBtn?.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (isGeneratingStudy || isDismissing) return;
+
+    const item = signeryClickInteractions[spriteClickCount % signeryClickInteractions.length];
+    spriteClickCount += 1;
+
+    stopAllClickAudios();
+    playAudioClip(clickAudios[item.audioIndex]);
+    showBubbleText(item.text, 8500);
+  });
+
+  setTimeout(() => {
+    if (!isGeneratingStudy && !isDismissing) {
+      showBubbleText(
+        '(Es Signery.) ¡Hola! La verdadera pista para el examen estaba en abrir Studyline y ponerte a estudiar.',
+        8500
+      );
+    }
+  }, 600);
+
+  if (genButton) {
+    genButton.addEventListener('click', () => {
+      if (isDismissing) return;
+
+      const hasText = Boolean(el.text?.value.trim());
+      const hasUploadedFiles = Array.isArray(uploadedFilesList) && uploadedFilesList.length > 0;
+      const hasSelectedDoc = Boolean(filesInput?.files?.length);
+      const hasSelectedImg = Boolean(imageFilesInput?.files?.length);
+      const hasAnyInput = hasText || hasUploadedFiles || hasSelectedDoc || hasSelectedImg;
+
+      if (!hasAnyInput) {
+        playAudioClip(emptyInputAudioEl);
+        showBubbleText(
+          '(Oye, todavía no pusiste apuntes ni archivos. Agrega algo primero para que pueda armar tu estudio).',
+          7000
+        );
+        return;
+      }
+
+      isGeneratingStudy = true;
+      announcedAllMastered = false;
+      playAudioClip(generatingAudioEl);
+      showBubbleText(
+        '(Un momento... Signery está leyendo cada página y armando tu estudio. No te vayas lejos).',
+        0
+      );
+
+      const btnObserver = new MutationObserver(() => {
+        if (!genButton.disabled && isGeneratingStudy) {
+          btnObserver.disconnect();
+          isGeneratingStudy = false;
+          if (resultCard && !resultCard.hidden) {
+            playAudioClip(readyAudioEl);
+            showBubbleText(
+              '(¡Listo! Ya quedó preparado tu material. Prometo no discutir con el temario... hoy).',
+              7500
+            );
+          } else {
+            hideBubble();
+          }
+        }
+      });
+
+      btnObserver.observe(genButton, { attributes: true, attributeFilter: ['disabled'] });
+    });
+  }
+
+  filesInput?.addEventListener('change', () => {
+    if (!isGeneratingStudy && !isDismissing && filesInput.files?.length) {
+      showBubbleText(
+        '(Documento listo. Ya puedes generar tu resumen, fórmulas, tarjetas y exámenes).',
+        6500
+      );
+    }
+  });
+
+  imageFilesInput?.addEventListener('change', () => {
+    if (!isGeneratingStudy && !isDismissing && imageFilesInput.files?.length) {
+      showBubbleText(
+        '(¡Imagen cargada! Prometo no olerla más de una vez antes de analizarla).',
+        6500
+      );
+    }
+  });
+
+  saveTopicBtn?.addEventListener('click', () => {
+    if (isDismissing) return;
+    const hasCached = Object.keys(cachedModulesData).length > 0;
+    if (hasCached || currentGeneratedData) {
+      showBubbleText(
+        '(Guardado en el historial. Tu yo del futuro te va a agradecer tenerlo listo).',
+        6500
+      );
+    }
+  });
+
+  secretVlssBtnEl?.addEventListener('click', () => {
+    if (isDismissing) return;
+    if (isVlssActive) {
+      showBubbleText('(Modo VLSS55 activo. Modo concentración máxima en marcha).', 6500);
+    } else {
+      showBubbleText('(Volvimos al tema normal. ¡Sigamos avanzando!).', 5500);
+    }
+  });
+
+  viewContainer?.addEventListener('click', (e) => {
+    if (isGeneratingStudy || isDismissing) return;
+
+    if (e.target.closest('#masterCardBtn')) {
+      const cardsData = cachedModulesData.cards;
+      const masteredChip = viewContainer.querySelector('.fc-mastered-chip');
+      if (Array.isArray(cardsData) && cardsData.length > 0 && masteredChip) {
+        const match = masteredChip.textContent.match(/\d+/);
+        const currentMastered = match ? parseInt(match[0], 10) : 0;
+        const nextMastered = Math.min(cardsData.length, currentMastered + 1);
+        if (nextMastered >= cardsData.length && !announcedAllMastered) {
+          announcedAllMastered = true;
+          playAudioClip(cardsMasteredAudioEl);
+          showBubbleText(
+            '(¡Todas las tarjetas dominadas! Ya no tienes excusa para fallar esa parte).',
+            9000
+          );
+        }
+      }
+    }
+
+    if (e.target.closest('#checkQuizBtn')) {
+      setTimeout(() => {
+        const qResText = document.getElementById('qRes')?.textContent || '';
+        const pctMatch = qResText.match(/\((\d+)%\)/);
+        if (pctMatch) {
+          const pct = parseInt(pctMatch[1], 10);
+          if (pct >= 80) {
+            playAudioClip(quizGreatAudioEl);
+            showBubbleText(`(¡${pct}%! Qué nivel. Dominas este tema sin necesidad de soplos).`, 8500);
+          } else {
+            playAudioClip(quizFailAudioEl);
+            if (pct >= 50) {
+              showBubbleText(`(Buen intento: ${pct}%. Repasa las que fallaste y vas a subir).`, 8500);
+            } else {
+              showBubbleText(`(${pct}%... Nada que no se arregle repasando el resumen o las tarjetas).`, 9000);
+            }
+          }
+        }
+      }, 80);
+    }
+  });
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', startRpgAssistant);
+} else {
+  startRpgAssistant();
+}
+
+/* =========================================
+   MODO DESCANSO (5 MINUTOS + RÍOS EN BOSQUES + REGRESO CON AUDIO)
+========================================= */
+function initBreakMode() {
+  const breakModeBtn = document.getElementById('breakModeBtn');
+  const breakOverlay = document.getElementById('breakOverlay');
+  const imgA = document.getElementById('breakNatureImgA');
+  const imgB = document.getElementById('breakNatureImgB');
+  const breakNatureCanvas = document.getElementById('breakNatureCanvas');
+  const breakTimerDisplay = document.getElementById('breakTimerDisplay');
+  const exitBreakBtn = document.getElementById('exitBreakBtn');
+  const breakRelaxAudio = document.getElementById('breakRelaxAudio');
+  const vlssAudio = document.getElementById('vlssAudio');
+
+  if (!breakModeBtn || !breakOverlay || !breakTimerDisplay) return;
+
+  // Galería de ríos y arroyos tranquilos en bosques
+  const FOREST_RIVER_IMAGES = [
+    'https://images.unsplash.com/photo-1441974231531-c6227db76b6e?auto=format&fit=crop&w=2560&q=95',
+    'https://images.unsplash.com/photo-1433086966358-54859d0ed716?auto=format&fit=crop&w=2560&q=95',
+    'https://images.unsplash.com/photo-1470071459604-3b5ec3a7fe05?auto=format&fit=crop&w=2560&q=95',
+    'https://images.unsplash.com/photo-1511497584788-876760111969?auto=format&fit=crop&w=2560&q=95',
+    'https://images.unsplash.com/photo-1502082553048-f009c37129b9?auto=format&fit=crop&w=2560&q=95',
+    'https://images.unsplash.com/photo-1448375240586-882707db888b?auto=format&fit=crop&w=2560&q=95'
+  ];
+
+  const BREAK_DURATION_SECONDS = 5 * 60;
+  const SLIDE_INTERVAL_MS = 12000;
+  let remainingSeconds = BREAK_DURATION_SECONDS;
+  let breakInterval = null;
+  let slideshowInterval = null;
+  let animFrameId = null;
+  let wasVlssPlayingBeforeBreak = false;
+
+  let currentImgIdx = 0;
+  let activeImgLayer = imgA;
+  let standbyImgLayer = imgB;
+
+  function showForestRiverImage(index, immediate = false) {
+    if (!imgA || !imgB || FOREST_RIVER_IMAGES.length === 0) return;
+    const targetUrl = FOREST_RIVER_IMAGES[index % FOREST_RIVER_IMAGES.length];
+
+    if (immediate) {
+      activeImgLayer = imgA;
+      standbyImgLayer = imgB;
+      imgB.classList.remove('active', 'img-ready');
+      imgA.classList.remove('active', 'img-ready');
+
+      const preloader = new Image();
+      preloader.onload = () => {
+        imgA.src = targetUrl;
+        imgA.classList.add('img-ready');
+        requestAnimationFrame(() => {
+          imgA.classList.add('active');
+        });
+      };
+      preloader.src = targetUrl;
+      return;
+    }
+
+    const incoming = standbyImgLayer;
+    const outgoing = activeImgLayer;
+
+    const preloader = new Image();
+    preloader.onload = () => {
+      incoming.classList.remove('active', 'img-ready');
+      incoming.src = targetUrl;
+      incoming.classList.add('img-ready');
+
+      requestAnimationFrame(() => {
+        incoming.classList.add('active');
+        outgoing.classList.remove('active');
+      });
+
+      activeImgLayer = incoming;
+      standbyImgLayer = outgoing;
+
+      setTimeout(() => {
+        if (standbyImgLayer && standbyImgLayer !== activeImgLayer) {
+          standbyImgLayer.classList.remove('img-ready');
+        }
+      }, 1700);
+    };
+    preloader.src = targetUrl;
+  }
+
+  function startForestSlideshow() {
+    clearInterval(slideshowInterval);
+    currentImgIdx = Math.floor(Math.random() * FOREST_RIVER_IMAGES.length);
+    showForestRiverImage(currentImgIdx, true);
+
+    slideshowInterval = setInterval(() => {
+      currentImgIdx = (currentImgIdx + 1) % FOREST_RIVER_IMAGES.length;
+      showForestRiverImage(currentImgIdx, false);
+    }, SLIDE_INTERVAL_MS);
+  }
+
+  function stopForestSlideshow() {
+    clearInterval(slideshowInterval);
+    slideshowInterval = null;
+    [imgA, imgB].forEach((imgEl) => {
+      if (imgEl) {
+        imgEl.classList.remove('active', 'img-ready');
+      }
+    });
+  }
+
+  function startNatureAnimation() {
+    if (!breakNatureCanvas) return;
+    const ctx = breakNatureCanvas.getContext('2d');
+
+    const resizeCanvas = () => {
+      breakNatureCanvas.width = window.innerWidth;
+      breakNatureCanvas.height = window.innerHeight;
+    };
+    resizeCanvas();
+    window.addEventListener('resize', resizeCanvas);
+
+    const fireflies = Array.from({ length: 38 }, () => ({
+      x: Math.random() * breakNatureCanvas.width,
+      y: Math.random() * (breakNatureCanvas.height * 0.72),
+      r: 1.5 + Math.random() * 2.4,
+      vx: (Math.random() - 0.5) * 0.45,
+      vy: (Math.random() - 0.5) * 0.35,
+      phase: Math.random() * Math.PI * 2
+    }));
+
+    const leaves = Array.from({ length: 16 }, () => ({
+      x: Math.random() * breakNatureCanvas.width,
+      y: Math.random() * breakNatureCanvas.height,
+      size: 4 + Math.random() * 5,
+      speedY: 0.35 + Math.random() * 0.55,
+      swayAmp: 18 + Math.random() * 24,
+      swaySpeed: 0.01 + Math.random() * 0.015,
+      angle: Math.random() * Math.PI * 2,
+      spin: (Math.random() - 0.5) * 0.03
+    }));
+
+    const mists = Array.from({ length: 12 }, (_, i) => ({
+      x: (i / 12) * breakNatureCanvas.width,
+      y: breakNatureCanvas.height * (0.68 + Math.random() * 0.12),
+      radius: 90 + Math.random() * 110,
+      speedX: 0.18 + Math.random() * 0.25,
+      alpha: 0.04 + Math.random() * 0.05
+    }));
+
+    let t = 0;
+
+    function renderFrame() {
+      const w = breakNatureCanvas.width;
+      const h = breakNatureCanvas.height;
+      const horizonY = h * 0.68;
+      t += 0.016;
+
+      const skyGrad = ctx.createLinearGradient(0, 0, 0, horizonY);
+      skyGrad.addColorStop(0, '#041411');
+      skyGrad.addColorStop(0.55, '#0b2e26');
+      skyGrad.addColorStop(1, '#14493b');
+      ctx.fillStyle = skyGrad;
+      ctx.fillRect(0, 0, w, horizonY);
+
+      const moonX = w * 0.22;
+      const moonY = h * 0.22 + Math.sin(t * 0.4) * 4;
+      const moonHalo = ctx.createRadialGradient(moonX, moonY, 8, moonX, moonY, 150);
+      moonHalo.addColorStop(0, 'rgba(209, 250, 229, 0.45)');
+      moonHalo.addColorStop(0.4, 'rgba(52, 211, 153, 0.12)');
+      moonHalo.addColorStop(1, 'rgba(16, 185, 129, 0)');
+      ctx.fillStyle = moonHalo;
+      ctx.beginPath();
+      ctx.arc(moonX, moonY, 150, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = 'rgba(236, 253, 245, 0.85)';
+      ctx.beginPath();
+      ctx.arc(moonX, moonY, 22, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#07221b';
+      ctx.beginPath();
+      ctx.moveTo(0, horizonY);
+      for (let x = 0; x <= w; x += 40) {
+        const y = horizonY - 55 - Math.sin(x * 0.004 + 0.6) * 35 - Math.cos(x * 0.009) * 18;
+        ctx.lineTo(x, y);
+      }
+      ctx.lineTo(w, horizonY);
+      ctx.closePath();
+      ctx.fill();
+
+      const waterGrad = ctx.createLinearGradient(0, horizonY, 0, h);
+      waterGrad.addColorStop(0, '#0a2922');
+      waterGrad.addColorStop(1, '#03110e');
+      ctx.fillStyle = waterGrad;
+      ctx.fillRect(0, horizonY, w, h - horizonY);
+
+      for (let row = 0; row < 18; row++) {
+        const progress = row / 18;
+        const y = horizonY + progress * (h - horizonY);
+        const waveWidth = 30 + progress * 110;
+        const offsetX = Math.sin(t * 1.4 + row * 0.7) * (12 + progress * 20);
+        ctx.strokeStyle = `rgba(110, 231, 183, ${0.14 * (1 - progress)})`;
+        ctx.lineWidth = 1.5 + progress * 1.5;
+        ctx.beginPath();
+        ctx.moveTo(moonX - waveWidth / 2 + offsetX, y);
+        ctx.lineTo(moonX + waveWidth / 2 + offsetX, y);
+        ctx.stroke();
+      }
+
+      mists.forEach((m) => {
+        m.x += m.speedX;
+        if (m.x - m.radius > w) m.x = -m.radius;
+        const mistGrad = ctx.createRadialGradient(m.x, m.y, 10, m.x, m.y, m.radius);
+        mistGrad.addColorStop(0, `rgba(209, 250, 229, ${m.alpha})`);
+        mistGrad.addColorStop(1, 'rgba(209, 250, 229, 0)');
+        ctx.fillStyle = mistGrad;
+        ctx.beginPath();
+        ctx.arc(m.x, m.y, m.radius, 0, Math.PI * 2);
+        ctx.fill();
+      });
+
+      leaves.forEach((lf) => {
+        lf.y += lf.speedY;
+        lf.angle += lf.spin;
+        const drawX = lf.x + Math.sin(t * 1.5 + lf.y * lf.swaySpeed) * lf.swayAmp;
+        if (lf.y > h + 20) {
+          lf.y = -20;
+          lf.x = Math.random() * w;
+        }
+        ctx.save();
+        ctx.translate(drawX, lf.y);
+        ctx.rotate(lf.angle);
+        ctx.fillStyle = 'rgba(52, 211, 153, 0.45)';
+        ctx.beginPath();
+        ctx.ellipse(0, 0, lf.size, lf.size * 0.48, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      });
+
+      fireflies.forEach((f) => {
+        f.x += f.vx + Math.sin(t + f.phase) * 0.2;
+        f.y += f.vy + Math.cos(t * 0.9 + f.phase) * 0.2;
+        if (f.x < 0) f.x = w;
+        if (f.x > w) f.x = 0;
+        if (f.y < 0) f.y = horizonY;
+        if (f.y > horizonY) f.y = 0;
+
+        const glow = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(t * 2.5 + f.phase));
+        const radGrad = ctx.createRadialGradient(f.x, f.y, 0, f.x, f.y, f.r * 4.5);
+        radGrad.addColorStop(0, `rgba(253, 224, 71, ${glow})`);
+        radGrad.addColorStop(0.5, `rgba(110, 231, 183, ${glow * 0.45})`);
+        radGrad.addColorStop(1, 'rgba(16, 185, 129, 0)');
+        ctx.fillStyle = radGrad;
+        ctx.beginPath();
+        ctx.arc(f.x, f.y, f.r * 4.5, 0, Math.PI * 2);
+        ctx.fill();
+      });
+
+      animFrameId = requestAnimationFrame(renderFrame);
+    }
+
+    cancelAnimationFrame(animFrameId);
+    renderFrame();
+  }
+
+  function stopNatureAnimation() {
+    if (animFrameId) {
+      cancelAnimationFrame(animFrameId);
+      animFrameId = null;
+    }
+  }
+
+  function formatMinutesSeconds(totalSec) {
+    const mins = Math.floor(totalSec / 60);
+    const secs = totalSec % 60;
+    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+
+  function startBreakMode() {
+    clearInterval(breakInterval);
+    remainingSeconds = BREAK_DURATION_SECONDS;
+    breakTimerDisplay.textContent = formatMinutesSeconds(remainingSeconds);
+
+    if (vlssAudio && !vlssAudio.paused) {
+      wasVlssPlayingBeforeBreak = true;
+      vlssAudio.pause();
+    } else {
+      wasVlssPlayingBeforeBreak = false;
+    }
+
+    document.body.classList.add('in-break-mode');
+    breakOverlay.hidden = false;
+
+    startNatureAnimation();
+    startForestSlideshow();
+
+    if (breakRelaxAudio) {
+      breakRelaxAudio.currentTime = 0;
+      breakRelaxAudio.volume = 0.85;
+      breakRelaxAudio.play().catch((err) => {
+        console.warn('No se pudo reproducir el audio de descanso:', err);
+      });
+    }
+
+    breakInterval = setInterval(() => {
+      remainingSeconds -= 1;
+      if (remainingSeconds <= 0) {
+        breakTimerDisplay.textContent = '00:00';
+        stopBreakMode();
+        return;
+      }
+      breakTimerDisplay.textContent = formatMinutesSeconds(remainingSeconds);
+    }, 1000);
+  }
+
+  function stopBreakMode() {
+    clearInterval(breakInterval);
+    breakInterval = null;
+    stopNatureAnimation();
+    stopForestSlideshow();
+
+    if (breakRelaxAudio) {
+      breakRelaxAudio.pause();
+      breakRelaxAudio.currentTime = 0;
+    }
+
+    breakOverlay.hidden = true;
+    document.body.classList.remove('in-break-mode');
+
+    if (wasVlssPlayingBeforeBreak && vlssAudio) {
+      vlssAudio.play().catch(() => {});
+    }
+
+    // Reproducir audio y mostrar mensaje al regresar del descanso
+    const heyAudio = document.getElementById('rpgClickAudio0');
+    const speechBubble = document.getElementById('rpgSpeechBubble');
+    const bubbleText = document.getElementById('rpgBubbleText');
+    const assistantWidget = document.getElementById('rpgAssistantWidget');
+
+    if (heyAudio && !heyAudio.error) {
+      try {
+        heyAudio.pause();
+        heyAudio.currentTime = 0;
+        heyAudio.volume = 1;
+        heyAudio.play().catch(() => {});
+      } catch (e) {}
+    }
+
+    if (assistantWidget && assistantWidget.style.display !== 'none' && speechBubble && bubbleText) {
+      speechBubble.hidden = false;
+      speechBubble.style.display = 'block';
+      bubbleText.textContent = '(¡Hola, pequeño! Qué bueno que descansaste un rato. ¿Listo para seguir estudiando?)';
+    }
+  }
+
+  breakModeBtn.addEventListener('click', startBreakMode);
+  exitBreakBtn?.addEventListener('click', stopBreakMode);
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', initBreakMode);
+} else {
+  initBreakMode();
+}

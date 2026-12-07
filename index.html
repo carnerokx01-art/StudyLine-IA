@@ -7,6 +7,9 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -39,7 +42,8 @@
       </div>
 
       <div class="render-header-actions">
-        <button class="secret-vlss-btn" id="secretVlssBtn" title="Modo Concentración">⚡ VLSS55</button>
+        <button class="break-mode-btn" id="breakModeBtn" title="Tomar un descanso de 5 minutos">🌿 Descanso</button>
+        <button class="secret-vlss-btn" id="secretVlssBtn" title="Modo Concentración"> VLSS55</button>
         <button class="icon-action-btn" id="themeToggleBtn" title="Cambiar tema">🌙</button>
       </div>
     </div>
@@ -48,8 +52,68 @@
   <canvas id="matrixCanvas"></canvas>
 
   <audio id="vlssAudio" loop preload="auto">
-    <source src="Another-Medium.mp3" type="audio/mpeg">
+    <source src="assets/audio/Another-Medium.mp3" type="audio/mpeg">
   </audio>
+  <audio id="rpgDropAudio" preload="auto">
+    <source src="assets/audio/caida-asistente.wav" type="audio/wav">
+  </audio>
+  <audio id="rpgReadyAudio" preload="auto">
+    <source src="assets/audio/contenido-listo.wav" type="audio/wav">
+  </audio>
+  <audio id="rpgGeneratingAudio" preload="auto">
+    <source src="assets/audio/dejamelo-a-mi-generar.wav" type="audio/wav">
+  </audio>
+  <audio id="rpgCardsMasteredAudio" preload="auto">
+    <source src="assets/audio/todotuyo-tarjetasaprendidas.wav" type="audio/wav">
+  </audio>
+  <audio id="rpgQuizGreatAudio" preload="auto">
+    <source src="assets/audio/es-genial-todocorrectocuestionario.wav" type="audio/wav">
+  </audio>
+  <audio id="rpgQuizFailAudio" preload="auto">
+    <source src="assets/audio/quecriatura-cuestionariofallido.wav" type="audio/wav">
+  </audio>
+  <audio id="rpgRestoreAudio" preload="auto">
+    <source src="assets/audio/soyyo-regresarcartel.wav" type="audio/wav">
+  </audio>
+  <audio id="rpgEmptyInputAudio" preload="auto">
+    <source src="assets/audio/sin-contenido.wav" type="audio/wav">
+  </audio>
+  <audio id="rpgClickAudio0" preload="auto">
+    <source src="assets/audio/Flowery_voiceclip_hey_there_little_guy.wav" type="audio/wav">
+  </audio>
+  <audio id="rpgClickAudio1" preload="auto">
+    <source src="assets/audio/Flowery_voiceclip_yes.wav" type="audio/wav">
+  </audio>
+  <audio id="rpgClickAudio2" preload="auto">
+    <source src="assets/audio/Flowery_voiceclip_smile_again.wav" type="audio/wav">
+  </audio>
+  <audio id="rpgClickAudio3" preload="auto">
+    <source src="assets/audio/Flowery_voiceclip_mostlys.wav" type="audio/wav">
+  </audio>
+  <audio id="rpgClickAudio4" preload="auto">
+    <source src="assets/audio/Flowery_voiceclip_I'm_only_trying_to_help.wav" type="audio/wav">
+  </audio>
+  <audio id="breakRelaxAudio" loop preload="auto">
+    <source src="assets/audio/Deltarune Chapter 5 Soundtrack - Onsen Extended Version to Chill Relax Study.mp3" type="audio/mpeg">
+  </audio>
+
+  <!-- Pantalla de Modo Descanso (5 minutos con imágenes de ríos en bosques) -->
+  <div id="breakOverlay" class="break-overlay" hidden>
+    <img id="breakNatureImgA" class="break-nature-img active" alt="">
+    <img id="breakNatureImgB" class="break-nature-img" alt="">
+    <canvas id="breakNatureCanvas" class="break-nature-canvas"></canvas>
+    <div class="break-overlay-scrim"></div>
+
+    <div class="break-center-card">
+      <span class="break-pill">MODO DESCANSO • ONSEN</span>
+      <h2 class="break-title">Respira y despeja tu mente</h2>
+      <p class="break-subtitle">Tómate estos 5 minutos lejos de los apuntes. Todo volverá cuando termine el tiempo.</p>
+
+      <div id="breakTimerDisplay" class="break-timer-display">05:00</div>
+
+      <button type="button" id="exitBreakBtn" class="break-exit-btn">Volver al estudio</button>
+    </div>
+  </div>
 
   <!-- Layout Principal Estilo Panel de Control -->
   <div class="render-app-layout">
@@ -149,5 +213,17 @@
   </div>
 
   <script src="app.js"></script>
+  <!-- Asistente flotante estilo RPG (sin recuadro alrededor del sprite) -->
+  <div class="rpg-assistant-widget" id="rpgAssistantWidget">
+    <div class="rpg-speech-bubble" id="rpgSpeechBubble" hidden>
+      <button type="button" class="rpg-bubble-close" id="rpgBubbleClose" title="Cerrar consejo">✕</button>
+      <p class="rpg-bubble-text" id="rpgBubbleText"></p>
+      <div class="rpg-bubble-tail"></div>
+    </div>
+
+    <button type="button" class="rpg-sprite-btn" id="rpgSpriteBtn" title="Haz clic para pedir un consejo de estudio">
+      <img src="assets/img/asistente-letrero.png" alt="Asistente de estudio" class="rpg-sprite-img">
+    </button>
+  </div>
 </body>
 </html>
