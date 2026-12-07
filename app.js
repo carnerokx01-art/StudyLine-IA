@@ -242,25 +242,33 @@ function hideStatus() {
   el.status.style.display = 'none';
 }
 
-function renderTabSkeleton(moduleType) {
-  const titles = {
-    summary: 'Cargando Guía de Estudio...',
-    formulas: 'Cargando Fórmulas...',
-    cards: 'Cargando Tarjetas...',
-    quiz: 'Cargando Cuestionario...',
-    oral: 'Cargando Examen Oral...'
-  };
-  el.resultTitle.textContent = titles[moduleType] || 'Cargando módulo...';
-  el.resultCard.hidden = false;
+function renderSkeletonLoading(subject, goal) {
+  el.resultTitle.textContent = 'Generando Material de Estudio...';
+  el.bannerSubject.textContent = subject;
+  el.bannerGoal.textContent = `Objetivo: ${goal}`;
+  el.studyBanner.hidden = false;
+  el.saveTopicBtn.disabled = true;
+  el.saveTopicBtn.style.opacity = '0.5';
+
   el.view.innerHTML = `
     <div class="skeleton-wrapper">
+      <div class="skeleton-box skeleton-banner"></div>
       <div class="skeleton-box skeleton-summary"></div>
+      <div class="skeleton-header-row">
+        <div class="skeleton-box skeleton-title"></div>
+        <div class="skeleton-box skeleton-search"></div>
+      </div>
       <div class="skeleton-grid">
+        <div class="skeleton-box skeleton-card"></div>
+        <div class="skeleton-box skeleton-card"></div>
         <div class="skeleton-box skeleton-card"></div>
         <div class="skeleton-box skeleton-card"></div>
       </div>
     </div>
   `;
+
+  el.resultCard.hidden = false;
+  el.resultCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
 el.navTabBtns.forEach(btn => {
@@ -281,80 +289,6 @@ el.genBtn.addEventListener('click', async () => {
   await generateAllModulesSequential();
 });
 
-function buildFallbackCardsFromCache(subject) {
-  const cards = [];
-  const summaryData = cachedModulesData.summary;
-  const formulasData = Array.isArray(cachedModulesData.formulas)
-    ? cachedModulesData.formulas
-    : (cachedModulesData.formulas?.formulas || []);
-
-  if (summaryData && typeof summaryData === 'object') {
-    if (Array.isArray(summaryData.concepts)) {
-      summaryData.concepts.forEach(c => {
-        if (c?.title && c?.desc) {
-          cards.push({
-            front: `¿Qué es y cómo funciona "${c.title}"?`,
-            back: `${c.desc}${c.example ? ` Ejemplo: ${c.example}` : ''}`
-          });
-        }
-      });
-    }
-    if (cards.length === 0 && summaryData.generalSummary) {
-      cards.push({
-        front: `Idea central de ${subject}`,
-        back: summaryData.generalSummary
-      });
-    }
-  }
-
-  formulasData.forEach((f, idx) => {
-    if (f?.formula) {
-      cards.push({
-        front: f.name || `Fórmula ${idx + 1} de ${subject}`,
-        back: `${f.formula}${f.explanation ? ` — ${f.explanation}` : ''}`
-      });
-    }
-  });
-
-  if (cards.length === 0) {
-    cards.push({
-      front: `Concepto principal de ${subject}`,
-      back: 'Revisa la pestaña Resumen para ver los puntos clave de este tema.'
-    });
-  }
-
-  return cards;
-}
-
-function withTimeout(promise, ms, fallbackValue) {
-  return new Promise((resolve) => {
-    let settled = false;
-    const t = setTimeout(() => {
-      if (!settled) {
-        settled = true;
-        resolve(fallbackValue);
-      }
-    }, ms);
-
-    promise.then(
-      (val) => {
-        if (!settled) {
-          settled = true;
-          clearTimeout(t);
-          resolve(val !== undefined && val !== null ? val : fallbackValue);
-        }
-      },
-      () => {
-        if (!settled) {
-          settled = true;
-          clearTimeout(t);
-          resolve(fallbackValue);
-        }
-      }
-    );
-  });
-}
-
 async function fetchWithModelFallback(text, inlineAttachments, subject, goal, depth, modKey, apiKey, initialModel, updateBanner = false) {
   const preferred = el.modelSelect.value.trim();
   const pool = [
@@ -364,31 +298,38 @@ async function fetchWithModelFallback(text, inlineAttachments, subject, goal, de
     ...availableModels,
     ...DEFAULT_FALLBACK_MODELS
   ];
-  const modelsToTry = [...new Set(pool.filter(m => m))].slice(0, 3);
+  const modelsToTry = [...new Set(pool.filter(m => m))];
 
   let lastErr = null;
-  const moduleTimeout = (modKey === 'cards' || modKey === 'oral') ? 8000 : 12000;
+  const moduleTimeout = (modKey === 'formulas' || modKey === 'oral') ? 16000 : 22000;
 
   for (const mTry of modelsToTry) {
-    try {
-      if (updateBanner) {
-        showStatus(`Generando con ${mTry}...`, 'info', true);
-      }
-      const data = await fetchModuleFromGemini(text, inlineAttachments, subject, goal, depth, modKey, apiKey, mTry, moduleTimeout);
-      if (data !== null && data !== undefined) {
-        lastSuccessfulModel = mTry;
-        if (el.modelSelect && Array.from(el.modelSelect.options).some(opt => opt.value === mTry)) {
-          el.modelSelect.value = mTry;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        if (updateBanner) {
+          showStatus(`Generando estudio con ${mTry}...`, 'info', true);
         }
-        return data;
-      }
-    } catch (err) {
-      lastErr = err;
-      if (err.message?.includes('429') || err.message?.includes('limit')) {
-        if (lastSuccessfulModel === mTry) {
-          lastSuccessfulModel = null;
+        const data = await fetchModuleFromGemini(text, inlineAttachments, subject, goal, depth, modKey, apiKey, mTry, moduleTimeout);
+        if (data !== null && data !== undefined) {
+          lastSuccessfulModel = mTry;
+          if (el.modelSelect && Array.from(el.modelSelect.options).some(opt => opt.value === mTry)) {
+            el.modelSelect.value = mTry;
+          }
+          return data;
         }
-        await sleep(150);
+      } catch (err) {
+        lastErr = err;
+        if (err.message?.includes('429') || err.message?.includes('limit')) {
+          if (lastSuccessfulModel === mTry) {
+            lastSuccessfulModel = null;
+          }
+          if (updateBanner) {
+            showStatus(`Límite en ${mTry}. Cambiando modelo...`, 'warning', false);
+          }
+          await sleep(350);
+          break;
+        }
+        await sleep(350);
       }
     }
   }
@@ -415,7 +356,7 @@ function getInlineAttachmentsPayload() {
   return attachments;
 }
 
-function cleanStudyTextForPrompt(raw = '', maxChars = 10000) {
+function cleanStudyTextForPrompt(raw = '', maxChars = 13000) {
   return String(raw)
     .replace(/\r\n/g, '\n')
     .replace(/[ \t]{2,}/g, ' ')
@@ -491,13 +432,10 @@ async function generateAllModulesSequential() {
   inFlightModulePromises = {};
   currentGeneratedData = null;
 
-  el.bannerSubject.textContent = initialSubject;
-  el.bannerGoal.textContent = `Objetivo: ${goal}`;
-  el.studyBanner.hidden = false;
-  showStatus('Generando estudio...', 'info', true);
+  renderSkeletonLoading(initialSubject, goal);
 
-  const maxCharsByDepth = { rapido: 6000, medio: 10000, extenso: 16000 };
-  const trimmedText = cleanStudyTextForPrompt(combinedText, maxCharsByDepth[depth] || 10000);
+  const maxCharsByDepth = { rapido: 8000, medio: 13000, extenso: 22000 };
+  const trimmedText = cleanStudyTextForPrompt(combinedText, maxCharsByDepth[depth] || 13000);
   const activeModel = lastSuccessfulModel || preferredModel;
   const hasImageAttachments = inlineAttachments.some(a => a.inline_data?.mime_type?.startsWith('image/'));
 
@@ -526,10 +464,13 @@ async function generateAllModulesSequential() {
     return p;
   };
 
+  // 1. Lanzar primero Resumen y Fórmulas (los que usan imagen si no hay texto)
   const summaryPromise = runModule('summary', !trimmedText || hasImageAttachments, trimmedText, true);
   const formulasPromise = runModule('formulas', !trimmedText || hasImageAttachments, trimmedText, false)
     .catch(() => { cachedModulesData.formulas = []; });
 
+  // Si hay texto escrito/documento, lanzamos cards/quiz/oral en paralelo sin imagen;
+  // si solo subiste imagen, esperan al resumen extraído para no mandar la imagen 5 veces.
   let backgroundPromises = [formulasPromise];
 
   if (trimmedText) {
@@ -546,11 +487,12 @@ async function generateAllModulesSequential() {
     if (!trimmedText && summaryData) {
       const extractedFromSummary = buildTextFromSummary(summaryData);
       const fallbackText = extractedFromSummary || initialSubject;
+      const fallbackAttachments = extractedFromSummary ? [] : inlineAttachments;
 
       backgroundPromises.push(
-        runModule('cards', false, fallbackText, false).catch(() => {}),
-        runModule('quiz', false, fallbackText, false).catch(() => {}),
-        runModule('oral', false, fallbackText, false).catch(() => {})
+        runModule('cards', !extractedFromSummary, fallbackText, false).catch(() => {}),
+        runModule('quiz', !extractedFromSummary, fallbackText, false).catch(() => {}),
+        runModule('oral', !extractedFromSummary, fallbackText, false).catch(() => {})
       );
     }
 
@@ -575,18 +517,24 @@ async function generateAllModulesSequential() {
     el.bannerSubject.textContent = finalSubject;
     el.saveTopicBtn.disabled = false;
     el.saveTopicBtn.style.opacity = '1';
-    el.resultCard.hidden = false;
 
+    // Mostrar resultado de inmediato sin esperar a oral/cards/quiz
     if (activeData !== undefined) {
       renderResult(currentModule, activeData);
       hideStatus();
-    } else {
-      await processModuleRequest(currentModule);
+    } else if (inFlightModulePromises[currentModule]) {
+      showStatus(`Cargando ${currentModule.toUpperCase()}...`, 'info', true);
+      const waitedData = await inFlightModulePromises[currentModule];
+      renderResult(currentModule, waitedData);
+      hideStatus();
     }
 
     el.genBtn.disabled = false;
+
+    // Terminar los módulos secundarios en segundo plano silenciosamente
     Promise.allSettled(backgroundPromises);
   } catch (err) {
+    el.resultCard.hidden = true;
     showStatus(`Error en la generación: ${err.message}`, 'error', false);
     el.genBtn.disabled = false;
   }
@@ -598,13 +546,27 @@ async function processModuleRequest(moduleType) {
     return;
   }
 
-  const subject = inferAutoSubject(cachedModulesData, uploadedFilesList);
-  const goal = el.goal.value.trim() || 'Estudio general';
-  const depth = el.depthSelect.value;
+  if (inFlightModulePromises[moduleType]) {
+    showStatus(`Terminando de preparar ${moduleType.toUpperCase()}...`, 'info', true);
+    try {
+      const data = await inFlightModulePromises[moduleType];
+      if (data !== undefined && currentModule === moduleType) {
+        renderResult(moduleType, data);
+      }
+      hideStatus();
+    } catch (err) {
+      showStatus(`No se pudo cargar ${moduleType}: ${err.message}`, 'error', false);
+    }
+    return;
+  }
+
   const combinedText = getCombinedStudyText();
   const inlineAttachments = getInlineAttachmentsPayload();
   const apiKey = (localStorage.getItem('studyline_gemini_key') || el.apiKeyInput.value).trim();
   const preferredModel = lastSuccessfulModel || el.modelSelect.value.trim() || 'gemini-3.1-flash-lite';
+  const subject = inferAutoSubject(cachedModulesData, uploadedFilesList);
+  const goal = el.goal.value.trim() || 'Estudio general';
+  const depth = el.depthSelect.value;
 
   const summaryDerivedText = !combinedText && cachedModulesData.summary
     ? buildTextFromSummary(cachedModulesData.summary)
@@ -616,41 +578,17 @@ async function processModuleRequest(moduleType) {
     return;
   }
 
-  renderTabSkeleton(moduleType);
-  showStatus(`Cargando ${moduleType.toUpperCase()}...`, 'info', true);
-
-  const pendingPromise = inFlightModulePromises[moduleType] || fetchWithModelFallback(
-    textToSend,
-    attachmentsToSend,
-    subject,
-    goal,
-    depth,
-    moduleType,
-    apiKey,
-    preferredModel,
-    false
-  );
-
-  const fallbackForType = moduleType === 'cards' ? buildFallbackCardsFromCache(subject) : null;
-  const waitMs = moduleType === 'cards' ? 4500 : 9000;
-
   try {
-    const data = await withTimeout(pendingPromise, waitMs, fallbackForType);
-    if (data !== null && data !== undefined) {
-      cachedModulesData[moduleType] = data;
-      if (currentModule === moduleType) {
-        renderResult(moduleType, data);
-      }
+    showStatus(`Cargando ${moduleType.toUpperCase()}...`, 'info', true);
+    const data = await fetchWithModelFallback(textToSend, attachmentsToSend, subject, goal, depth, moduleType, apiKey, preferredModel, true);
+    cachedModulesData[moduleType] = data;
+    el.resultCard.hidden = false;
+    if (currentModule === moduleType) {
+      renderResult(moduleType, data);
     }
     hideStatus();
   } catch (err) {
-    if (fallbackForType && currentModule === moduleType) {
-      cachedModulesData[moduleType] = fallbackForType;
-      renderResult(moduleType, fallbackForType);
-      hideStatus();
-    } else {
-      showStatus(`No se pudo cargar ${moduleType}: ${err.message}`, 'error', false);
-    }
+    showStatus(`No se pudo cargar ${moduleType}: ${err.message}`, 'error', false);
   }
 }
 
@@ -927,13 +865,13 @@ function sanitizeAndRenderMath(containerEl) {
   }
 }
 
-async function fetchModuleFromGemini(text, inlineAttachments, subject, goal, depth, moduleType, apiKey, model, timeoutMs = 12000) {
+async function fetchModuleFromGemini(text, inlineAttachments, subject, goal, depth, moduleType, apiKey, model, timeoutMs = 22000) {
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
 
   const depthLimits = {
-    rapido: { summary: 4, formulas: 3, cards: 5, quiz: 5, oral: 3 },
-    medio: { summary: 5, formulas: 5, cards: 6, quiz: 6, oral: 4 },
-    extenso: { summary: 8, formulas: 7, cards: 10, quiz: 10, oral: 5 }
+    rapido: { summary: 4, formulas: 4, cards: 5, quiz: 5, oral: 3 },
+    medio: { summary: 6, formulas: 6, cards: 8, quiz: 7, oral: 4 },
+    extenso: { summary: 10, formulas: 9, cards: 14, quiz: 12, oral: 6 }
   };
 
   const limits = depthLimits[depth] || depthLimits.medio;
@@ -941,11 +879,11 @@ async function fetchModuleFromGemini(text, inlineAttachments, subject, goal, dep
     'REGLAS ESTRICTAS PARA FÓRMULAS MATEMÁTICAS: Escribe TODAS las ecuaciones, símbolos, subíndices y expresiones matemáticas en LaTeX válido usando EXCLUSIVAMENTE $...$ para fórmulas en línea y $$...$$ para fórmulas principales en bloque. Conserva fielmente todos los subíndices y exponentes del documento original. PROHIBIDO envolver fórmulas en comillas invertidas (`...`), bloques de código (```latex o ```), ni usar \\(...\\) o \\[...\\]. Cuida siempre la ortografía y acentuación en español.';
 
   const prompts = {
-    summary: `Crea una guía de estudio clara y directa sobre "${subject}" (Objetivo: ${goal}). ${formulaInstruction} Devuelve ÚNICAMENTE un objeto JSON válido: {"generalSummary": "Síntesis clara del tema y su relación con el objetivo.", "concepts": [{"title": "Concepto", "desc": "Explicación clara y breve", "example": "Ejemplo breve", "relevance": "Clave o error común"}]} con ${limits.summary} conceptos. Sin texto extra.`,
-    formulas: `Extrae hasta ${limits.formulas} fórmulas principales de "${subject}". ${formulaInstruction} Si NO hay fórmulas, devuelve []. Devuelve ÚNICAMENTE un array JSON: [{"name": "Nombre", "formula": "$$Expresión LaTeX$$", "explanation": "Explicación breve", "whenToUse": "Cuándo aplicarla", "variables": [{"symbol": "$x$", "meaning": "Qué es", "units": "Unidad"}], "exampleTip": "Tip corto"}]. Sin texto extra.`,
-    cards: `Genera ${limits.cards} tarjetas de estudio breves y claras sobre "${subject}". ${formulaInstruction} Devuelve ÚNICAMENTE un array JSON: [{"front": "Pregunta o concepto", "back": "Respuesta clara y corta"}]. Sin texto extra.`,
-    quiz: `Genera ${limits.quiz} preguntas de opción múltiple sobre "${subject}". ${formulaInstruction} Devuelve ÚNICAMENTE un array JSON: [{"id": 0, "question": "Pregunta", "options": ["A", "B", "C", "D"], "answer": "Opción exacta"}]. Sin texto extra.`,
-    oral: `Genera ${limits.oral} preguntas abiertas cortas y directas para examen oral sobre "${subject}" que pidan explicar el porqué. ${formulaInstruction} Devuelve ÚNICAMENTE un array JSON: [{"id": 0, "question": "Pregunta abierta", "keyPoints": ["Punto clave 1", "Punto clave 2"]}]. Sin texto extra.`
+    summary: `Crea una guía de estudio clara, estructurada y enfocada en comprensión real sobre "${subject}" (Objetivo: ${goal}). ${formulaInstruction} Explica cada concepto sin rodeos innecesarios, incluyendo un ejemplo concreto o analogía breve y qué suele confundirse en el examen. Devuelve ÚNICAMENTE un objeto JSON válido con este formato estricto: {"generalSummary": "Síntesis clara de la idea central del tema, cómo se conectan sus partes y qué hay que dominar para el objetivo indicado.", "concepts": [{"title": "Nombre del Concepto", "desc": "Explicación clara y directa de qué es y cómo funciona", "example": "Ejemplo práctico o analogía breve para fijarlo", "relevance": "Por qué importa o qué error común evitar en examen"}], con exactamente ${limits.summary} conceptos clave. Sin texto adicional ni formato markdown extra.`,
+    formulas: `Extrae hasta ${limits.formulas} fórmulas o ecuaciones principales del material de "${subject}" respetando su notación y subíndices originales. ${formulaInstruction} Si NO hay fórmulas, devuelve []. Si SÍ hay, devuelve ÚNICAMENTE un array JSON conciso con este formato: [{"name": "Nombre", "formula": "$$Expresión LaTeX$$", "explanation": "Explicación breve y clara", "whenToUse": "Cuándo aplicarla", "variables": [{"symbol": "$x$", "meaning": "Qué es", "units": "Unidad"}], "exampleTip": "Tip corto"}]. Sin markdown ni texto extra.`,
+    cards: `Genera ${limits.cards} tarjetas de estudio diseñadas para recordar y comprender "${subject}" (no solo definiciones literales). ${formulaInstruction} Devuelve ÚNICAMENTE un array JSON válido de objetos: [{"front": "Pregunta, concepto o caso breve", "back": "Respuesta clara con idea clave y ejemplo corto"}]. Sin texto adicional.`,
+    quiz: `Genera ${limits.quiz} preguntas de opción múltiple sobre "${subject}" que evalúen comprensión y aplicación real (no solo memoria literal). ${formulaInstruction} Devuelve ÚNICAMENTE un array JSON válido de objetos: [{"id": 0, "question": "Pregunta", "options": ["Opción A", "Opción B", "Opción C", "Opción D"], "answer": "Opción exacta"}]. Sin texto adicional.`,
+    oral: `Genera ${limits.oral} preguntas abiertas cortas y directas para examen oral sobre "${subject}" que pidan explicar el porqué. ${formulaInstruction} Devuelve ÚNICAMENTE un array JSON válido con este formato: [{"id": 0, "question": "Pregunta abierta", "keyPoints": ["Punto clave 1", "Punto clave 2"]}]. Sin texto adicional.`
   };
 
   const promptText = `${prompts[moduleType]}\n\nMaterial de estudio:\n${text}`;
@@ -954,13 +892,16 @@ async function fetchModuleFromGemini(text, inlineAttachments, subject, goal, dep
     inlineAttachments.forEach(att => contentParts.push(att));
   }
 
+  const effectiveTimeout = (moduleType === 'formulas' || moduleType === 'oral')
+    ? Math.min(timeoutMs, 16000)
+    : timeoutMs;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const timer = setTimeout(() => controller.abort(), effectiveTimeout);
 
   const maxTokensForModule =
     depth === 'extenso'
-      ? 3584
-      : (moduleType === 'summary' ? 2304 : 1536);
+      ? 5120
+      : (moduleType === 'summary' ? 3072 : 2048);
 
   try {
     const res = await fetch(endpoint, {
@@ -993,7 +934,7 @@ async function fetchModuleFromGemini(text, inlineAttachments, subject, goal, dep
     return JSON.parse(rawText);
   } catch (err) {
     clearTimeout(timer);
-    if (err.name === 'AbortError') throw new Error(`Tiempo agotado (${Math.round(timeoutMs / 1000)}s)`);
+    if (err.name === 'AbortError') throw new Error(`Tiempo agotado (${Math.round(effectiveTimeout / 1000)}s)`);
     throw err;
   }
 }
