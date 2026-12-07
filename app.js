@@ -1,8 +1,15 @@
 pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
 
+const DEFAULT_FALLBACK_MODELS = [
+  'gemini-3.1-flash-lite',
+  'gemini-3.5-flash-lite',
+  'gemini-1.5-flash',
+  'gemini-1.5-pro'
+];
+
 let currentModule = 'summary';
 let currentGeneratedData = null;
-let availableModels = ['gemini-3.5-flash-lite', 'gemini-1.5-flash', 'gemini-1.5-pro'];
+let availableModels = [...DEFAULT_FALLBACK_MODELS];
 let cachedModulesData = {};
 let uploadedFilesList = [];
 let lastSuccessfulModel = null;
@@ -133,6 +140,18 @@ const el = {
   bannerGoal: document.getElementById('bannerGoal')
 };
 
+function sortPreferredModels(modelsList = []) {
+  const priority = ['3.1-flash-lite', '3.5-flash-lite', '1.5-flash', '1.5-pro'];
+  return [...modelsList].sort((a, b) => {
+    const idxA = priority.findIndex(p => a.includes(p));
+    const idxB = priority.findIndex(p => b.includes(p));
+    if (idxA !== -1 && idxB !== -1) return idxA - idxB;
+    if (idxA !== -1) return -1;
+    if (idxB !== -1) return 1;
+    return a.localeCompare(b);
+  });
+}
+
 const savedKey = localStorage.getItem('studyline_gemini_key') || '';
 if (savedKey) {
   el.apiKeyInput.value = savedKey;
@@ -150,6 +169,13 @@ el.saveKeyBtn.addEventListener('click', () => {
     fetchAvailableModels(key);
   } else {
     updateKeyStatus('', false);
+  }
+});
+
+el.modelSelect.addEventListener('change', () => {
+  const selected = el.modelSelect.value.trim();
+  if (selected) {
+    lastSuccessfulModel = selected;
   }
 });
 
@@ -172,14 +198,19 @@ async function fetchAvailableModels(key) {
 
     if (validModels.length === 0) throw new Error('No se encontraron modelos compatibles.');
 
-    availableModels = validModels.map(m => m.name.replace('models/', ''));
-    availableModels.sort((a, b) => (a.includes('3.5-flash-lite') ? -1 : 1));
+    availableModels = sortPreferredModels(validModels.map(m => m.name.replace('models/', '')));
 
     el.modelSelect.innerHTML = availableModels.map(m => `<option value="${m}">${m}</option>`).join('');
+    if (lastSuccessfulModel && availableModels.includes(lastSuccessfulModel)) {
+      el.modelSelect.value = lastSuccessfulModel;
+    }
     updateKeyStatus(key, true, `${availableModels.length} modelos listos`);
   } catch (err) {
-    availableModels = ['gemini-3.5-flash-lite', 'gemini-1.5-flash', 'gemini-1.5-pro'];
+    availableModels = [...DEFAULT_FALLBACK_MODELS];
     el.modelSelect.innerHTML = availableModels.map(m => `<option value="${m}">${m}</option>`).join('');
+    if (lastSuccessfulModel && availableModels.includes(lastSuccessfulModel)) {
+      el.modelSelect.value = lastSuccessfulModel;
+    }
     updateKeyStatus(key, false, `Clave guardada (${err.message})`);
   }
 }
@@ -259,28 +290,41 @@ el.genBtn.addEventListener('click', async () => {
 
 async function fetchWithModelFallback(text, inlineAttachments, subject, goal, depth, modKey, apiKey, initialModel) {
   const preferred = el.modelSelect.value.trim();
-  const pool = [lastSuccessfulModel, preferred, 'gemini-3.5-flash-lite', initialModel, ...availableModels, 'gemini-1.5-flash', 'gemini-1.5-pro'];
+  const pool = [
+    lastSuccessfulModel,
+    preferred,
+    initialModel,
+    ...availableModels,
+    ...DEFAULT_FALLBACK_MODELS
+  ];
   const modelsToTry = [...new Set(pool.filter(m => m))];
 
   let lastErr = null;
+  const moduleTimeout = modKey === 'formulas' ? 18000 : 24000;
 
   for (const mTry of modelsToTry) {
     for (let attempt = 1; attempt <= 2; attempt++) {
       try {
         showStatus(`Procesando [${modKey.toUpperCase()}] con ${mTry}...`, 'info', true);
-        const data = await fetchModuleFromGemini(text, inlineAttachments, subject, goal, depth, modKey, apiKey, mTry, 35000);
+        const data = await fetchModuleFromGemini(text, inlineAttachments, subject, goal, depth, modKey, apiKey, mTry, moduleTimeout);
         if (data !== null && data !== undefined) {
           lastSuccessfulModel = mTry;
+          if (el.modelSelect && Array.from(el.modelSelect.options).some(opt => opt.value === mTry)) {
+            el.modelSelect.value = mTry;
+          }
           return data;
         }
       } catch (err) {
         lastErr = err;
         if (err.message?.includes('429') || err.message?.includes('limit')) {
+          if (lastSuccessfulModel === mTry) {
+            lastSuccessfulModel = null;
+          }
           showStatus(`Límite en ${mTry}. Cambiando modelo...`, 'warning', false);
-          await sleep(800);
+          await sleep(400);
           break;
         }
-        await sleep(800);
+        await sleep(400);
       }
     }
   }
@@ -305,6 +349,15 @@ function getInlineAttachmentsPayload() {
     }
   });
   return attachments;
+}
+
+function cleanStudyTextForPrompt(raw = '', maxChars = 13000) {
+  return String(raw)
+    .replace(/\r\n/g, '\n')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+    .slice(0, maxChars);
 }
 
 function inferAutoSubject(modulesMap = {}, filesList = []) {
@@ -344,7 +397,7 @@ async function generateAllModulesSequential() {
   const combinedText = getCombinedStudyText();
   const inlineAttachments = getInlineAttachmentsPayload();
   const apiKey = (localStorage.getItem('studyline_gemini_key') || el.apiKeyInput.value).trim();
-  const preferredModel = el.modelSelect.value.trim() || 'gemini-3.5-flash-lite';
+  const preferredModel = el.modelSelect.value.trim() || lastSuccessfulModel || 'gemini-3.1-flash-lite';
   const rawSubjectInput = el.subject.value.trim();
   const initialSubject = rawSubjectInput || (uploadedFilesList[0]?.name
     ? String(uploadedFilesList[0].name).replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ').trim().slice(0, 75)
@@ -363,33 +416,48 @@ async function generateAllModulesSequential() {
 
   renderSkeletonLoading(initialSubject, goal);
 
+  const maxCharsByDepth = { rapido: 8000, medio: 13000, extenso: 22000 };
+  const trimmedText = cleanStudyTextForPrompt(combinedText, maxCharsByDepth[depth] || 13000);
+  const activeModel = lastSuccessfulModel || preferredModel;
+  const hasImageAttachments = inlineAttachments.some(a => a.inline_data?.mime_type?.startsWith('image/'));
+
   const modules = [
-    { key: 'summary', name: 'Resumen y Conceptos' },
-    { key: 'formulas', name: 'Fórmulas' },
-    { key: 'cards', name: 'Tarjetas' },
-    { key: 'quiz', name: 'Cuestionario' },
-    { key: 'oral', name: 'Examen Oral' }
+    { key: 'summary', name: 'Resumen y Conceptos', needsAttachments: !trimmedText || hasImageAttachments },
+    { key: 'formulas', name: 'Fórmulas', needsAttachments: !trimmedText || hasImageAttachments },
+    { key: 'cards', name: 'Tarjetas', needsAttachments: !trimmedText },
+    { key: 'quiz', name: 'Cuestionario', needsAttachments: !trimmedText },
+    { key: 'oral', name: 'Examen Oral', needsAttachments: !trimmedText }
   ];
 
   const failedModules = [];
 
-  for (let i = 0; i < modules.length; i++) {
-    const mod = modules[i];
-    try {
-      const data = await fetchWithModelFallback(combinedText, inlineAttachments, initialSubject, goal, depth, mod.key, apiKey, preferredModel);
-      if (data !== null && data !== undefined) {
-        cachedModulesData[mod.key] = data;
-      } else {
-        failedModules.push(mod.name);
+  await Promise.all(
+    modules.map(async (mod) => {
+      const attachmentsForMod = mod.needsAttachments ? inlineAttachments : [];
+      try {
+        const data = await fetchWithModelFallback(
+          trimmedText,
+          attachmentsForMod,
+          initialSubject,
+          goal,
+          depth,
+          mod.key,
+          apiKey,
+          activeModel
+        );
+        if (data !== null && data !== undefined) {
+          cachedModulesData[mod.key] = data;
+        } else {
+          failedModules.push(mod.name);
+        }
+      } catch (err) {
+        failedModules.push(`${mod.name} (${err.message})`);
+        if (mod.key === 'formulas') {
+          cachedModulesData.formulas = [];
+        }
       }
-    } catch (err) {
-      failedModules.push(`${mod.name} (${err.message})`);
-      if (mod.key === 'formulas') {
-        cachedModulesData.formulas = [];
-      }
-    }
-    await sleep(400);
-  }
+    })
+  );
 
   if (Object.keys(cachedModulesData).length === 0) {
     el.resultCard.hidden = true;
@@ -440,7 +508,7 @@ async function processModuleRequest(moduleType) {
   const combinedText = getCombinedStudyText();
   const inlineAttachments = getInlineAttachmentsPayload();
   const apiKey = (localStorage.getItem('studyline_gemini_key') || el.apiKeyInput.value).trim();
-  const preferredModel = el.modelSelect.value.trim() || 'gemini-3.5-flash-lite';
+  const preferredModel = lastSuccessfulModel || el.modelSelect.value.trim() || 'gemini-3.1-flash-lite';
   const subject = inferAutoSubject(cachedModulesData, uploadedFilesList);
   const goal = el.goal.value.trim() || 'Estudio general';
   const depth = el.depthSelect.value;
@@ -693,7 +761,6 @@ function formatMathTextHtml(str = '', forceBlock = false) {
 function sanitizeAndRenderMath(containerEl) {
   if (!containerEl) return;
 
-  // 1. Extraer cualquier fórmula que haya quedado dentro de <code> o <pre>
   containerEl.querySelectorAll('pre, code').forEach((codeBlock) => {
     const raw = codeBlock.textContent.trim();
     const looksLikeLatex =
@@ -708,7 +775,6 @@ function sanitizeAndRenderMath(containerEl) {
     }
   });
 
-  // 2. Normalizar delimitadores en nodos de texto sin romper eventos del DOM
   const walker = document.createTreeWalker(containerEl, NodeFilter.SHOW_TEXT, null);
   const textNodes = [];
   let currentNode;
@@ -729,7 +795,6 @@ function sanitizeAndRenderMath(containerEl) {
     }
   });
 
-  // 3. Renderizar con KaTeX
   if (typeof renderMathInElement === 'function') {
     renderMathInElement(containerEl, {
       delimiters: [
@@ -743,35 +808,41 @@ function sanitizeAndRenderMath(containerEl) {
   }
 }
 
-async function fetchModuleFromGemini(text, inlineAttachments, subject, goal, depth, moduleType, apiKey, model, timeoutMs = 35000) {
+async function fetchModuleFromGemini(text, inlineAttachments, subject, goal, depth, moduleType, apiKey, model, timeoutMs = 24000) {
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
 
   const depthLimits = {
-    rapido: { summary: 3, cards: 4, quiz: 4, oral: 3 },
-    medio: { summary: 6, cards: 8, quiz: 7, oral: 5 },
-    extenso: { summary: 12, cards: 18, quiz: 15, oral: 12 }
+    rapido: { summary: 4, formulas: 4, cards: 5, quiz: 5, oral: 3 },
+    medio: { summary: 6, formulas: 6, cards: 8, quiz: 7, oral: 5 },
+    extenso: { summary: 10, formulas: 9, cards: 14, quiz: 12, oral: 9 }
   };
 
   const limits = depthLimits[depth] || depthLimits.medio;
   const formulaInstruction =
-    'REGLAS ESTRICTAS PARA FÓRMULAS MATEMÁTICAS: Escribe TODAS las ecuaciones, símbolos, subíndices y expresiones matemáticas en LaTeX válido usando EXCLUSIVAMENTE $...$ para fórmulas en línea y $$...$$ para fórmulas principales en bloque. Conserva fielmente todos los subíndices y exponentes del documento original (por ejemplo: $E_{\\text{entrada,masa}}$, $v_i^2 / 2$, $\\dot{m}$, $\\dot{Q}$, $\\dot{W}$). PROHIBIDO envolver fórmulas en comillas invertidas (`...`), bloques de código (```latex o ```), ni usar \\(...\\) o \\[...\\]. Cuida siempre la ortografía y acentuación en español.';
+    'REGLAS ESTRICTAS PARA FÓRMULAS MATEMÁTICAS: Escribe TODAS las ecuaciones, símbolos, subíndices y expresiones matemáticas en LaTeX válido usando EXCLUSIVAMENTE $...$ para fórmulas en línea y $$...$$ para fórmulas principales en bloque. Conserva fielmente todos los subíndices y exponentes del documento original. PROHIBIDO envolver fórmulas en comillas invertidas (`...`), bloques de código (```latex o ```), ni usar \\(...\\) o \\[...\\]. Cuida siempre la ortografía y acentuación en español.';
 
   const prompts = {
-    summary: `Genera un análisis completo sobre "${subject}" (Objetivo: ${goal}). ${formulaInstruction} Devuelve ÚNICAMENTE un objeto JSON válido con este formato estricto: {"generalSummary": "Un párrafo completo y detallado explicando el resumen general del tema y su contexto principal.", "concepts": [{"title": "Nombre del Concepto", "desc": "Descripción detallada", "relevance": "Por qué es importante"}], con exactamente ${limits.summary} conceptos clave. Sin texto adicional ni formato markdown extra.`,
-    formulas: `Analiza exhaustivamente el material de estudio, imágenes y diapositivas de "${subject}". Extrae ÚNICAMENTE las fórmulas matemáticas, físicas, químicas, financieras o expresiones técnicas formales que aparezcan en el documento, respetando tal cual la notación y subíndices del original. ${formulaInstruction} Si el documento NO contiene ninguna fórmula o ecuación, devuelve ÚNICAMENTE un array JSON vacío: []. Si SÍ hay fórmulas, devuelve ÚNICAMENTE un array JSON válido con este formato estricto: [{"name": "Nombre exacto de la fórmula", "formula": "$$Expresión LaTeX fiel al documento$$", "explanation": "Explicación profunda y paso a paso de qué representa físicamente o matemáticamente cada término de la ecuación, cómo se relacionan entre sí y por qué se formula así", "whenToUse": "En qué situaciones, problemas o condiciones específicas se aplica esta fórmula (por ejemplo: sistemas abiertos, flujo estacionario, régimen transitorio, etc.)", "variables": [{"symbol": "$Símbolo exacto en LaTeX$", "meaning": "Qué representa", "units": "Unidades típicas en el SI o sistema correspondiente (ej. kJ, m/s, kg)"}], "exampleTip": "Ejemplo breve de aplicación o consejo clave para evitar errores al despejarla o sustituir valores"}]. Sin texto adicional ni markdown.`,
-    cards: `Genera ${limits.cards} tarjetas de estudio detalladas para "${subject}". ${formulaInstruction} Devuelve ÚNICAMENTE un array JSON válido de objetos: [{"front": "Pregunta, Concepto o Fórmula", "back": "Respuesta, Definición o Explicación"}]. Sin texto adicional.`,
-    quiz: `Genera ${limits.quiz} preguntas completas de opción múltiple sobre "${subject}". ${formulaInstruction} Devuelve ÚNICAMENTE un array JSON válido de objetos: [{"id": 0, "question": "Pregunta", "options": ["Opción A", "Opción B", "Opción C", "Opción D"], "answer": "Opción exacta"}]. Sin texto adicional.`,
-    oral: `Genera ${limits.oral} preguntas abiertas profundas para examen oral sobre "${subject}". ${formulaInstruction} Devuelve ÚNICAMENTE un array JSON válido de objetos con este formato estricto: [{"id": 0, "question": "Pregunta detallada", "keyPoints": ["Punto clave 1", "Punto clave 2", "Punto clave 3"], "keywords": ["palabra1", "palabra2"]}]. Sin texto adicional.`
+    summary: `Crea una guía de estudio clara, estructurada y enfocada en comprensión real sobre "${subject}" (Objetivo: ${goal}). ${formulaInstruction} Explica cada concepto sin rodeos innecesarios, incluyendo un ejemplo concreto o analogía breve y qué suele confundirse en el examen. Devuelve ÚNICAMENTE un objeto JSON válido con este formato estricto: {"generalSummary": "Síntesis clara de la idea central del tema, cómo se conectan sus partes y qué hay que dominar para el objetivo indicado.", "concepts": [{"title": "Nombre del Concepto", "desc": "Explicación clara y directa de qué es y cómo funciona", "example": "Ejemplo práctico o analogía breve para fijarlo", "relevance": "Por qué importa o qué error común evitar en examen"}], con exactamente ${limits.summary} conceptos clave. Sin texto adicional ni formato markdown extra.`,
+    formulas: `Extrae hasta ${limits.formulas} fórmulas o ecuaciones principales del material de "${subject}" respetando su notación y subíndices originales. ${formulaInstruction} Si NO hay fórmulas, devuelve []. Si SÍ hay, devuelve ÚNICAMENTE un array JSON conciso con este formato: [{"name": "Nombre", "formula": "$$Expresión LaTeX$$", "explanation": "Explicación breve y clara", "whenToUse": "Cuándo aplicarla", "variables": [{"symbol": "$x$", "meaning": "Qué es", "units": "Unidad"}], "exampleTip": "Tip corto"}]. Sin markdown ni texto extra.`,
+    cards: `Genera ${limits.cards} tarjetas de estudio diseñadas para recordar y comprender "${subject}" (no solo definiciones literales). ${formulaInstruction} Devuelve ÚNICAMENTE un array JSON válido de objetos: [{"front": "Pregunta, concepto o caso breve", "back": "Respuesta clara con idea clave y ejemplo corto"}]. Sin texto adicional.`,
+    quiz: `Genera ${limits.quiz} preguntas de opción múltiple sobre "${subject}" que evalúen comprensión y aplicación real (no solo memoria literal). ${formulaInstruction} Devuelve ÚNICAMENTE un array JSON válido de objetos: [{"id": 0, "question": "Pregunta", "options": ["Opción A", "Opción B", "Opción C", "Opción D"], "answer": "Opción exacta"}]. Sin texto adicional.`,
+    oral: `Genera ${limits.oral} preguntas abiertas para examen oral sobre "${subject}" que obliguen a explicar el porqué de las cosas. ${formulaInstruction} Devuelve ÚNICAMENTE un array JSON válido de objetos con este formato estricto: [{"id": 0, "question": "Pregunta abierta", "keyPoints": ["Punto clave 1", "Punto clave 2", "Punto clave 3"], "keywords": ["palabra1", "palabra2"]}]. Sin texto adicional.`
   };
 
-  const promptText = `${prompts[moduleType]}\n\nMaterial de estudio:\n${text.slice(0, 28000)}`;
+  const promptText = `${prompts[moduleType]}\n\nMaterial de estudio:\n${text}`;
   const contentParts = [{ text: promptText }];
   if (inlineAttachments && inlineAttachments.length > 0) {
     inlineAttachments.forEach(att => contentParts.push(att));
   }
 
+  const effectiveTimeout = moduleType === 'formulas' ? Math.min(timeoutMs, 18000) : timeoutMs;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const timer = setTimeout(() => controller.abort(), effectiveTimeout);
+
+  const maxTokensForModule =
+    depth === 'extenso'
+      ? 5120
+      : (moduleType === 'summary' ? 3072 : 2304);
 
   try {
     const res = await fetch(endpoint, {
@@ -780,7 +851,11 @@ async function fetchModuleFromGemini(text, inlineAttachments, subject, goal, dep
       signal: controller.signal,
       body: JSON.stringify({
         contents: [{ parts: contentParts }],
-        generationConfig: { response_mime_type: "application/json", maxOutputTokens: 8192, temperature: 0.2 }
+        generationConfig: {
+          response_mime_type: "application/json",
+          maxOutputTokens: maxTokensForModule,
+          temperature: 0.2
+        }
       })
     });
 
@@ -800,7 +875,7 @@ async function fetchModuleFromGemini(text, inlineAttachments, subject, goal, dep
     return JSON.parse(rawText);
   } catch (err) {
     clearTimeout(timer);
-    if (err.name === 'AbortError') throw new Error('Tiempo agotado (35s)');
+    if (err.name === 'AbortError') throw new Error(`Tiempo agotado (${Math.round(effectiveTimeout / 1000)}s)`);
     throw err;
   }
 }
@@ -810,7 +885,7 @@ async function renderResult(type, data) {
   el.view.className = 'animate-fade-in';
 
   if (type === 'summary') {
-    el.resultTitle.textContent = 'Resumen y Conceptos Clave';
+    el.resultTitle.textContent = 'Guía de Estudio y Conceptos Clave';
 
     const generalSummaryText = formatMathTextHtml(data.generalSummary || 'Resumen general no disponible.');
     const conceptsList = data.concepts || (Array.isArray(data) ? data : []);
@@ -822,14 +897,14 @@ async function renderResult(type, data) {
       </div>
 
       <div class="general-summary-box">
-        <h4>📖 Resumen General del Tema</h4>
+        <h4>📖 Panorama General de la Guía</h4>
         <p>${generalSummaryText}</p>
       </div>
 
       <div class="summary-header-row">
         <div>
           <h3 style="font-size: 1.05rem; font-weight: 800;">Conceptos Clave Indispensables</h3>
-          <p style="font-size: 0.8rem; color: var(--text-muted);">${conceptsList.length} términos analizados</p>
+          <p style="font-size: 0.8rem; color: var(--text-muted);">${conceptsList.length} temas esenciales para dominar</p>
         </div>
         <input type="text" id="conceptSearch" class="summary-search-input" placeholder="Buscar término...">
       </div>
@@ -839,21 +914,24 @@ async function renderResult(type, data) {
     conceptsList.forEach(item => {
       const rawTitle = item.title || 'Concepto';
       const rawDesc = typeof item.desc === 'string' ? item.desc : (typeof item === 'string' ? item : '');
+      const rawExample = item.example || '';
       const title = formatMathTextHtml(rawTitle);
       const desc = formatMathTextHtml(rawDesc);
+      const example = rawExample ? formatMathTextHtml(rawExample) : '';
       const relevance = formatMathTextHtml(item.relevance || 'Fundamental para el examen.');
 
       html += `
-        <div class="concept-card" data-search="${escapeHtmlBasic(rawTitle.toLowerCase())} ${escapeHtmlBasic(rawDesc.toLowerCase())}">
+        <div class="concept-card" data-search="${escapeHtmlBasic(rawTitle.toLowerCase())} ${escapeHtmlBasic(rawDesc.toLowerCase())} ${escapeHtmlBasic(rawExample.toLowerCase())}">
           <div>
             <div class="concept-card-header">
               <div class="concept-title">${title}</div>
-              <span class="concept-badge-exam">Examen</span>
+              <span class="concept-badge-exam">Guía</span>
             </div>
             <div class="concept-body">${desc}</div>
+            ${example ? `<div class="concept-body" style="color: var(--text-main); font-size: 0.82rem; background: rgba(99, 102, 241, 0.06); padding: 8px 10px; border-radius: 8px;"><strong>Ejemplo:</strong> ${example}</div>` : ''}
           </div>
           <div class="concept-footer-relevance">
-            <strong>Relevancia:</strong> ${relevance}
+            <strong>Clave / Cuidado:</strong> ${relevance}
           </div>
         </div>
       `;
@@ -1864,7 +1942,6 @@ function initBreakMode() {
 
   if (!breakModeBtn || !breakOverlay || !breakTimerDisplay) return;
 
-  // Galería de ríos y arroyos tranquilos en bosques
   const FOREST_RIVER_IMAGES = [
     'https://images.unsplash.com/photo-1441974231531-c6227db76b6e?auto=format&fit=crop&w=2560&q=95',
     'https://images.unsplash.com/photo-1433086966358-54859d0ed716?auto=format&fit=crop&w=2560&q=95',
@@ -2179,7 +2256,6 @@ function initBreakMode() {
       vlssAudio.play().catch(() => {});
     }
 
-    // Reproducir audio y mostrar mensaje al regresar del descanso
     const heyAudio = document.getElementById('rpgClickAudio0');
     const speechBubble = document.getElementById('rpgSpeechBubble');
     const bubbleText = document.getElementById('rpgBubbleText');
