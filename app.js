@@ -1,9 +1,19 @@
 pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
 
 const DEFAULT_FALLBACK_MODELS = [
+  'gemini-3.1-flash-lite-preview',
   'gemini-3.1-flash-lite',
-  'gemini-2.5-flash-lite',
-  'gemini-2.5-flash'
+  'gemini-3.8-flash',
+  'gemini-3.7-flash',
+  'gemini-3.6-flash',
+  'gemini-3.5-flash',
+  'gemini-3.1-pro-preview',
+  'gemini-4-argon',
+  'gemini-4-hydrogen',
+  'gemini-4-neon',
+  'gemini-4-carbon',
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite'
 ];
 
 const MODULE_LABELS_ES = {
@@ -210,8 +220,6 @@ function isSupportedGeminiModel(modelName = '') {
   if (!clean || !clean.startsWith('gemini-')) return false;
 
   const excludedPatterns = [
-    '1.5-pro',
-    '1.5-flash',
     '-image',
     '-tts',
     '-audio',
@@ -221,9 +229,7 @@ function isSupportedGeminiModel(modelName = '') {
     'veo',
     'customtools'
   ];
-  if (excludedPatterns.some(pat => clean.includes(pat))) return false;
-
-  return true;
+  return !excludedPatterns.some(pat => clean.includes(pat));
 }
 
 function isQuotaOrRateLimitError(err) {
@@ -243,15 +249,91 @@ function sortPreferredModels(modelsList = []) {
     .map(m => String(m).replace(/^models\//, '').trim())
     .filter(isSupportedGeminiModel);
 
-  const priority = ['3.1-flash-lite', '2.5-flash-lite', '2.5-flash'];
+  const priority = [
+    'gemini-3.1-flash-lite-preview',
+    'gemini-3.1-flash-lite',
+    'gemini-3.8-flash',
+    'gemini-3.7-flash',
+    'gemini-3.6-flash',
+    'gemini-3.5-flash',
+    'gemini-2.5-flash',
+    'gemini-2.5-flash-lite',
+    'gemini-4-argon',
+    'gemini-4-hydrogen',
+    'gemini-4-neon',
+    'gemini-4-carbon'
+  ];
+
   return [...new Set(filtered)].sort((a, b) => {
-    const idxA = priority.findIndex(p => a.includes(p));
-    const idxB = priority.findIndex(p => b.includes(p));
+    const idxA = priority.findIndex(p => a === p || a.includes(p));
+    const idxB = priority.findIndex(p => b === p || b.includes(p));
     if (idxA !== -1 && idxB !== -1) return idxA - idxB;
     if (idxA !== -1) return -1;
     if (idxB !== -1) return 1;
     return a.localeCompare(b);
   });
+}
+
+function safeParseJsonWithMathEscapes(rawText = '') {
+  let cleaned = String(rawText).trim();
+  const match = cleaned.match(/(\{[\s\S]*\}|\[[\s\S]*\])/);
+  if (match) cleaned = match[0];
+
+  try {
+    return JSON.parse(cleaned);
+  } catch (_) {
+    let fixed = '';
+    let inString = false;
+    let escaped = false;
+
+    for (let i = 0; i < cleaned.length; i++) {
+      const ch = cleaned[i];
+      if (!inString) {
+        if (ch === '"') inString = true;
+        fixed += ch;
+        continue;
+      }
+
+      if (escaped) {
+        escaped = false;
+        fixed += ch;
+        continue;
+      }
+
+      if (ch === '\\') {
+        const next = cleaned[i + 1] || '';
+        const validEscapeNext = ['"', '\\', '/', 'b', 'f', 'n', 'r', 't', 'u'];
+        if (next === 'u' && /^[0-9a-fA-F]{4}/.test(cleaned.slice(i + 2, i + 6))) {
+          fixed += ch;
+          escaped = true;
+        } else if (validEscapeNext.includes(next) && next !== 'u') {
+          const rest = cleaned.slice(i + 1);
+          const looksLikeLatexCommand = /^(frac|times|tan|theta|to|text|tfrac|neq|nabla|not|in|int|infty|alpha|beta|bar|binom|bmod|cdot|cos|cot|csc|cup|cap|delta|div|eta|epsilon|exists|forall|gamma|geq|hat|kappa|lambda|leq|lim|log|ln|max|min|mu|nu|omega|phi|pi|pm|prod|psi|rho|sigma|sin|sqrt|sum|tau|vec|xi|zeta)\b/.test(rest);
+          if (looksLikeLatexCommand) {
+            fixed += '\\\\';
+          } else {
+            fixed += ch;
+            escaped = true;
+          }
+        } else {
+          fixed += '\\\\';
+        }
+      } else if (ch === '"') {
+        inString = false;
+        fixed += ch;
+      } else if (ch === '\n') {
+        fixed += '\\n';
+      } else if (ch === '\r') {
+        fixed += '\\r';
+      } else if (ch === '\t') {
+        fixed += '\\t';
+      } else {
+        fixed += ch;
+      }
+    }
+
+    return JSON.parse(fixed);
+  }
 }
 
 const savedKey = localStorage.getItem('studyline_gemini_key') || '';
@@ -302,7 +384,7 @@ async function fetchAvailableModels(key) {
 
     if (validModels.length === 0) throw new Error('No se encontraron modelos compatibles.');
 
-    availableModels = sortPreferredModels(validModels);
+    availableModels = sortPreferredModels([...validModels, ...DEFAULT_FALLBACK_MODELS]);
 
     el.modelSelect.innerHTML = availableModels.map(m => `<option value="${m}">${m}</option>`).join('');
     if (lastSuccessfulModel && availableModels.includes(lastSuccessfulModel)) {
@@ -349,14 +431,15 @@ function hideStatus() {
 
 function renderTabSkeleton(moduleType) {
   const titles = {
-    summary: 'Cargando Guía de Estudio...',
-    formulas: 'Cargando Fórmulas...',
-    cards: 'Cargando Tarjetas...',
-    quiz: 'Cargando Cuestionario...',
-    oral: 'Cargando Examen Oral...'
+    summary: 'Generando Guía de Estudio...',
+    formulas: 'Generando Fórmulas...',
+    cards: 'Generando Tarjetas...',
+    quiz: 'Generando Cuestionario...',
+    oral: 'Generando Examen Oral...'
   };
-  el.resultTitle.textContent = titles[moduleType] || 'Cargando módulo...';
+  el.resultTitle.textContent = titles[moduleType] || 'Generando módulo...';
   el.resultCard.hidden = false;
+  el.view.className = 'animate-fade-in';
   el.view.innerHTML = `
     <div class="skeleton-wrapper">
       <div class="skeleton-box skeleton-summary"></div>
@@ -399,8 +482,8 @@ function buildEmergencyFallbackData(modKey, subject, rawText) {
         {
           title: subject || 'Tema principal',
           desc: snippet,
-          example: 'Intenta generar de nuevo más tarde o usa otra API Key de un proyecto distinto.',
-          relevance: 'Límite de cuota detectado en los modelos.'
+          example: 'Intenta reintentar este módulo en un momento o cambia de modelo.',
+          relevance: 'Límite o error temporal detectado en la generación.'
         }
       ]
     };
@@ -513,20 +596,25 @@ function withTimeout(promise, ms, fallbackValue) {
 }
 
 async function fetchWithModelFallback(text, inlineAttachments, subject, goal, depth, modKey, apiKey, initialModel, updateBanner = false) {
+  const selectOptions = el.modelSelect
+    ? Array.from(el.modelSelect.options).map(o => o.value.trim())
+    : [];
   const preferred = el.modelSelect.value.trim();
+
   const pool = [
-    lastSuccessfulModel,
     preferred,
     initialModel,
+    lastSuccessfulModel,
+    ...selectOptions,
     ...availableModels,
     ...DEFAULT_FALLBACK_MODELS
   ];
 
-  const modelsToTry = [...new Set(pool.filter(isSupportedGeminiModel))].slice(0, 3);
+  const modelsToTry = [...new Set(pool.filter(isSupportedGeminiModel))];
 
   let lastErr = null;
   let hitQuotaError = false;
-  const moduleTimeout = (modKey === 'cards' || modKey === 'oral') ? 7000 : 10000;
+  const moduleTimeout = (modKey === 'cards' || modKey === 'oral') ? 11000 : 14000;
 
   for (const mTry of modelsToTry) {
     try {
@@ -549,8 +637,8 @@ async function fetchWithModelFallback(text, inlineAttachments, subject, goal, de
         if (lastSuccessfulModel === mTry) {
           lastSuccessfulModel = null;
         }
-        await sleep(100);
       }
+      await sleep(120);
     }
   }
 
@@ -642,8 +730,8 @@ async function generateAllModulesSequential() {
   const combinedText = getCombinedStudyText();
   const inlineAttachments = getInlineAttachmentsPayload();
   const apiKey = (localStorage.getItem('studyline_gemini_key') || el.apiKeyInput.value).trim();
-  const rawPreferred = el.modelSelect.value.trim() || lastSuccessfulModel || 'gemini-3.1-flash-lite';
-  const preferredModel = isSupportedGeminiModel(rawPreferred) ? rawPreferred : 'gemini-3.1-flash-lite';
+  const rawPreferred = el.modelSelect.value.trim() || lastSuccessfulModel || DEFAULT_FALLBACK_MODELS[0];
+  const preferredModel = isSupportedGeminiModel(rawPreferred) ? rawPreferred : DEFAULT_FALLBACK_MODELS[0];
   const rawSubjectInput = el.subject.value.trim();
   const initialSubject = rawSubjectInput || (uploadedFilesList[0]?.name
     ? String(uploadedFilesList[0].name).replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ').trim().slice(0, 75)
@@ -666,11 +754,13 @@ async function generateAllModulesSequential() {
   el.bannerSubject.textContent = initialSubject;
   el.bannerGoal.textContent = `Objetivo: ${goal}`;
   el.studyBanner.hidden = false;
+
+  renderTabSkeleton(currentModule || 'summary');
   showStatus('Generando estudio...', 'info', true);
 
   const maxCharsByDepth = { rapido: 6000, medio: 10000, extenso: 16000 };
   const trimmedText = cleanStudyTextForPrompt(combinedText, maxCharsByDepth[depth] || 10000);
-  const activeModel = isSupportedGeminiModel(lastSuccessfulModel) ? lastSuccessfulModel : preferredModel;
+  const activeModel = preferredModel;
   const hasImageAttachments = inlineAttachments.some(a => a.inline_data?.mime_type?.startsWith('image/'));
 
   const runModule = (modKey, needsAttachments, customText = trimmedText, updateBanner = false) => {
@@ -780,8 +870,8 @@ async function processModuleRequest(moduleType) {
   const combinedText = getCombinedStudyText();
   const inlineAttachments = getInlineAttachmentsPayload();
   const apiKey = (localStorage.getItem('studyline_gemini_key') || el.apiKeyInput.value).trim();
-  const rawModel = lastSuccessfulModel || el.modelSelect.value.trim() || 'gemini-3.1-flash-lite';
-  const preferredModel = isSupportedGeminiModel(rawModel) ? rawModel : 'gemini-3.1-flash-lite';
+  const rawModel = el.modelSelect.value.trim() || lastSuccessfulModel || DEFAULT_FALLBACK_MODELS[0];
+  const preferredModel = isSupportedGeminiModel(rawModel) ? rawModel : DEFAULT_FALLBACK_MODELS[0];
 
   const summaryDerivedText = !combinedText && cachedModulesData.summary
     ? buildTextFromSummary(cachedModulesData.summary)
@@ -811,7 +901,7 @@ async function processModuleRequest(moduleType) {
   const fallbackForType = moduleType === 'cards'
     ? buildFallbackCardsFromCache(subject)
     : buildEmergencyFallbackData(moduleType, subject, textToSend);
-  const waitMs = moduleType === 'cards' ? 4500 : 9000;
+  const waitMs = moduleType === 'cards' ? 12000 : 15000;
 
   try {
     const data = await withTimeout(pendingPromise, waitMs, fallbackForType);
@@ -1098,26 +1188,26 @@ function sanitizeAndRenderMath(containerEl) {
   }
 }
 
-async function fetchModuleFromGemini(text, inlineAttachments, subject, goal, depth, moduleType, apiKey, model, timeoutMs = 10000) {
-  const safeModel = isSupportedGeminiModel(model) ? model : 'gemini-3.1-flash-lite';
+async function fetchModuleFromGemini(text, inlineAttachments, subject, goal, depth, moduleType, apiKey, model, timeoutMs = 14000) {
+  const safeModel = isSupportedGeminiModel(model) ? model : DEFAULT_FALLBACK_MODELS[0];
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${safeModel}:generateContent?key=${apiKey}`;
 
   const depthLimits = {
     rapido: { summary: 4, formulas: 3, cards: 5, quiz: 5, oral: 3 },
-    medio: { summary: 5, formulas: 5, cards: 6, quiz: 6, oral: 4 },
+    medio: { summary: 6, formulas: 5, cards: 6, quiz: 6, oral: 4 },
     extenso: { summary: 8, formulas: 7, cards: 10, quiz: 10, oral: 5 }
   };
 
   const limits = depthLimits[depth] || depthLimits.medio;
   const formulaInstruction =
-    'REGLAS ESTRICTAS PARA FÓRMULAS MATEMÁTICAS: Escribe TODAS las ecuaciones, símbolos, subíndices y expresiones matemáticas en LaTeX válido usando EXCLUSIVAMENTE $...$ para fórmulas en línea y $$...$$ para fórmulas principales en bloque. Conserva fielmente todos los subíndices y exponentes del documento original. PROHIBIDO envolver fórmulas en comillas invertidas (`...`), bloques de código (```latex o ```), ni usar \\(...\\) o \\[...\\]. Cuida siempre la ortografía y acentuación en español.';
+    'REGLAS ESTRICTAS PARA FÓRMULAS Y JSON: Escribe expresiones matemáticas usando $...$ o $$...$$. En JSON válido, si escribes una barra invertida dentro de una cadena, usa doble barra (\\\\) para que el JSON no falle al parsearse. Evita comillas dobles sin escapar dentro de textos. Cuida la ortografía y acentuación en español.';
 
   const prompts = {
-    summary: `Crea una guía de estudio clara y directa sobre "${subject}" (Objetivo: ${goal}). ${formulaInstruction} Devuelve ÚNICAMENTE un objeto JSON válido: {"generalSummary": "Síntesis clara del tema y su relación con el objetivo.", "concepts": [{"title": "Concepto", "desc": "Explicación clara y breve", "example": "Ejemplo breve", "relevance": "Clave o error común"}]} con ${limits.summary} conceptos. Sin texto extra.`,
-    formulas: `Extrae hasta ${limits.formulas} fórmulas principales de "${subject}". ${formulaInstruction} Si NO hay fórmulas, devuelve []. Devuelve ÚNICAMENTE un array JSON: [{"name": "Nombre", "formula": "$$Expresión LaTeX$$", "explanation": "Explicación breve", "whenToUse": "Cuándo aplicarla", "variables": [{"symbol": "$x$", "meaning": "Qué es", "units": "Unidad"}], "exampleTip": "Tip corto"}]. Sin texto extra.`,
-    cards: `Genera ${limits.cards} tarjetas de estudio breves y claras sobre "${subject}". ${formulaInstruction} Devuelve ÚNICAMENTE un array JSON: [{"front": "Pregunta o concepto", "back": "Respuesta clara y corta"}]. Sin texto extra.`,
+    summary: `Crea una guía de estudio completa, bien desarrollada y clara sobre "${subject}" (Objetivo: ${goal}). ${formulaInstruction} Devuelve ÚNICAMENTE un objeto JSON válido: {"generalSummary": "Síntesis amplia de 3 a 4 oraciones que explique el panorama general del tema, cómo se conectan sus partes y cómo ayuda a cumplir el objetivo.", "concepts": [{"title": "Concepto", "desc": "Explicación detallada de 2 a 3 oraciones con su funcionamiento y contexto dentro del tema.", "example": "Ejemplo práctico concreto y bien explicado.", "relevance": "Punto clave para examen o error frecuente que conviene evitar, explicado con claridad."}]} con ${limits.summary} conceptos. Sin texto extra.`,
+    formulas: `Extrae hasta ${limits.formulas} fórmulas principales de "${subject}". ${formulaInstruction} Si NO hay fórmulas, devuelve []. Devuelve ÚNICAMENTE un array JSON: [{"name": "Nombre", "formula": "$$Expresión LaTeX$$", "explanation": "Explicación detallada y clara", "whenToUse": "Cuándo aplicarla y en qué condiciones", "variables": [{"symbol": "$x$", "meaning": "Qué es", "units": "Unidad"}], "exampleTip": "Ejemplo o consejo práctico"}]. Sin texto extra.`,
+    cards: `Genera ${limits.cards} tarjetas de estudio claras y bien explicadas sobre "${subject}". ${formulaInstruction} Devuelve ÚNICAMENTE un array JSON: [{"front": "Pregunta o concepto", "back": "Respuesta clara, completa y fácil de repasar"}]. Sin texto extra.`,
     quiz: `Genera ${limits.quiz} preguntas de opción múltiple sobre "${subject}". ${formulaInstruction} Devuelve ÚNICAMENTE un array JSON: [{"id": 0, "question": "Pregunta", "options": ["A", "B", "C", "D"], "answer": "Opción exacta"}]. Sin texto extra.`,
-    oral: `Genera ${limits.oral} preguntas abiertas cortas y directas para examen oral sobre "${subject}" que pidan explicar el porqué. ${formulaInstruction} Devuelve ÚNICAMENTE un array JSON: [{"id": 0, "question": "Pregunta abierta", "keyPoints": ["Punto clave 1", "Punto clave 2"]}]. Sin texto extra.`
+    oral: `Genera ${limits.oral} preguntas abiertas para examen oral sobre "${subject}" que pidan explicar el porqué y los fundamentos. ${formulaInstruction} Devuelve ÚNICAMENTE un array JSON: [{"id": 0, "question": "Pregunta abierta", "keyPoints": ["Punto clave 1", "Punto clave 2", "Punto clave 3"]}]. Sin texto extra.`
   };
 
   const promptText = `${prompts[moduleType]}\n\nMaterial de estudio:\n${text}`;
@@ -1131,8 +1221,8 @@ async function fetchModuleFromGemini(text, inlineAttachments, subject, goal, dep
 
   const maxTokensForModule =
     depth === 'extenso'
-      ? 3584
-      : (moduleType === 'summary' ? 2304 : 1536);
+      ? 4096
+      : (moduleType === 'summary' ? 2800 : 1792);
 
   try {
     const res = await fetch(endpoint, {
@@ -1144,7 +1234,7 @@ async function fetchModuleFromGemini(text, inlineAttachments, subject, goal, dep
         generationConfig: {
           response_mime_type: "application/json",
           maxOutputTokens: maxTokensForModule,
-          temperature: 0.2
+          temperature: 0.25
         }
       })
     });
@@ -1156,13 +1246,10 @@ async function fetchModuleFromGemini(text, inlineAttachments, subject, goal, dep
     }
 
     const resData = await res.json();
-    let rawText = resData.candidates?.[0]?.content?.parts?.[0]?.text;
+    const rawText = resData.candidates?.[0]?.content?.parts?.[0]?.text;
     if (!rawText) throw new Error('Respuesta vacía del servidor.');
 
-    const match = rawText.match(/(\{[\s\S]*\}|\[[\s\S]*\])/);
-    if (match) rawText = match[0];
-
-    return JSON.parse(rawText);
+    return safeParseJsonWithMathEscapes(rawText);
   } catch (err) {
     clearTimeout(timer);
     if (err.name === 'AbortError') throw new Error(`Tiempo agotado (${Math.round(timeoutMs / 1000)}s)`);
