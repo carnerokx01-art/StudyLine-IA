@@ -32,6 +32,7 @@ let failedModulesState = {};
 let inFlightModulePromises = {};
 let uploadedFilesList = [];
 let lastSuccessfulModel = null;
+let assistantSaveBannerHook = null;
 
 /* =========================================
    PAISAJES DE DÍA (CLARO) Y NOCHE/ATARDECER (OSCURO)
@@ -68,27 +69,39 @@ function pickDistinctLandscape(isLightTheme) {
   return chosen;
 }
 
+function showInitialLandscape(isLightTheme) {
+  if (!bgLayerA) return;
+  const initialUrl = pickDistinctLandscape(isLightTheme);
+  if (bgLayerB) {
+    bgLayerB.classList.remove('active');
+    bgLayerB.style.opacity = '0';
+  }
+  bgLayerA.src = initialUrl;
+  bgLayerA.classList.add('active');
+  bgLayerA.style.opacity = '1';
+  activeBgLayer = bgLayerA;
+}
+
 function transitionLandscapeBackground(isLightTheme) {
   if (!bgLayerA || !bgLayerB) return;
   const nextUrl = pickDistinctLandscape(isLightTheme);
   const incomingLayer = activeBgLayer === bgLayerA ? bgLayerB : bgLayerA;
   const outgoingLayer = activeBgLayer;
 
-  const preloader = new Image();
-  preloader.onload = () => {
+  const activateLayers = () => {
     incomingLayer.src = nextUrl;
     requestAnimationFrame(() => {
       incomingLayer.classList.add('active');
+      incomingLayer.style.opacity = '1';
       outgoingLayer.classList.remove('active');
+      outgoingLayer.style.opacity = '0';
       activeBgLayer = incomingLayer;
     });
   };
-  preloader.onerror = () => {
-    incomingLayer.src = nextUrl;
-    incomingLayer.classList.add('active');
-    outgoingLayer.classList.remove('active');
-    activeBgLayer = incomingLayer;
-  };
+
+  const preloader = new Image();
+  preloader.onload = activateLayers;
+  preloader.onerror = activateLayers;
   preloader.src = nextUrl;
 }
 
@@ -105,11 +118,8 @@ function applyTheme(isDark, animateBg = true) {
 
   if (animateBg) {
     transitionLandscapeBackground(!isDark);
-  } else if (bgLayerA) {
-    const initialUrl = pickDistinctLandscape(!isDark);
-    bgLayerA.src = initialUrl;
-    bgLayerA.classList.add('active');
-    activeBgLayer = bgLayerA;
+  } else {
+    showInitialLandscape(!isDark);
   }
 }
 
@@ -159,11 +169,119 @@ const el = {
   bannerGoal: document.getElementById('bannerGoal')
 };
 
+let belowSaveNoticeEl = null;
+let belowSaveNoticeTimer = null;
+
+function showBelowSaveMessage(msg, isError = false) {
+  if (!el.saveTopicBtn || !el.saveTopicBtn.parentElement) return;
+
+  let wrapper = document.getElementById('saveBtnStackWrapper');
+  if (!wrapper) {
+    wrapper = document.createElement('div');
+    wrapper.id = 'saveBtnStackWrapper';
+    wrapper.style.cssText = [
+      'display: inline-flex;',
+      'flex-direction: column;',
+      'align-items: center;',
+      'vertical-align: middle;',
+      'flex-shrink: 0;'
+    ].join('');
+    el.saveTopicBtn.parentNode.insertBefore(wrapper, el.saveTopicBtn);
+    wrapper.appendChild(el.saveTopicBtn);
+  }
+
+  if (!belowSaveNoticeEl) {
+    belowSaveNoticeEl = document.createElement('div');
+    belowSaveNoticeEl.id = 'saveBelowStatus';
+    belowSaveNoticeEl.style.cssText = [
+      'margin-top: 6px;',
+      'font-size: 0.78rem;',
+      'font-weight: 600;',
+      'text-align: center;',
+      'line-height: 1.2;',
+      'color: var(--success);',
+      'transition: opacity 0.25s ease;',
+      'display: none;'
+    ].join('');
+    wrapper.appendChild(belowSaveNoticeEl);
+  }
+
+  belowSaveNoticeEl.style.color = isError ? 'var(--danger)' : 'var(--success)';
+  belowSaveNoticeEl.textContent = msg;
+  belowSaveNoticeEl.style.display = 'block';
+  requestAnimationFrame(() => {
+    belowSaveNoticeEl.style.opacity = '1';
+  });
+
+  clearTimeout(belowSaveNoticeTimer);
+  belowSaveNoticeTimer = setTimeout(() => {
+    if (!belowSaveNoticeEl) return;
+    belowSaveNoticeEl.style.opacity = '0';
+    setTimeout(() => {
+      if (belowSaveNoticeEl && belowSaveNoticeEl.style.opacity === '0') {
+        belowSaveNoticeEl.style.display = 'none';
+        belowSaveNoticeEl.textContent = '';
+      }
+    }, 260);
+  }, 4000);
+}
+
 function escapeHtmlBasic(str = '') {
   return String(str)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');
+}
+
+/* Solo limpia espacios dobles en PDFs sin unir palabras reales */
+function repairBrokenPdfWords(input = '') {
+  return String(input)
+    .replace(/\u00A0/g, ' ')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+}
+
+/* Evita que signos de dinero ($4.10 MXN ... $1 MXN) sean interpretados como ecuaciones KaTeX */
+function stripFalseCurrencyMath(text = '') {
+  return String(text).replace(/\$([^$\n]+?)\$/g, (fullMatch, inner) => {
+    const trimmed = inner.trim();
+
+    // Si comienza con cifra monetaria (ej: "4.10 MXN por cada " o "10,000 MXN invertidos, la comunidad...")
+    const startsWithMoneyAmount = /^\d[\d.,]*\s*(?:MXN|USD|EUR|CAD|COP|ARS|CLP|PEN|pesos?|dólares?|euros?|mil|millones|por|en|de|a|al|y|o|con|sin|invertid[oa]s?|recibe|equivale)\b/i.test(trimmed);
+
+    // Si contiene varias palabras en español en prosa y no tiene símbolos LaTeX reales (\frac, ^, _, =, \sqrt, etc.)
+    const hasRealLatexSyntax = /\\|[=<>^_+\-*/{}]/.test(trimmed);
+    const wordCount = (trimmed.match(/[a-záéíóúüñA-ZÁÉÍÓÚÜÑ]{3,}/g) || []).length;
+    const looksLikeProse = !hasRealLatexSyntax && wordCount >= 2;
+
+    if (startsWithMoneyAmount || looksLikeProse) {
+      return `＄${inner}＄`;
+    }
+
+    return fullMatch;
+  });
+}
+
+/* Mantiene intactas las palabras y fórmulas, corrigiendo solo puntuación pegada y falsas ecuaciones de dinero */
+function normalizeReadableSpacedText(raw = '') {
+  const mathTokens = [];
+  let s = stripFalseCurrencyMath(
+    String(raw)
+      .replace(/\text\{/g, '\\text{')
+      .replace(/\frac\{/g, '\\frac{')
+  ).replace(/(\$\$[\s\S]*?\$\$|\$[^$\n]+?\$)/g, (m) => {
+    const idx = mathTokens.length;
+    mathTokens.push(m);
+    return `@@MATH${idx}@@`;
+  });
+
+  s = s
+    .replace(/([a-zA-ZáéíóúüñÁÉÍÓÚÜÑ0-9]),([a-zA-ZáéíóúüñÁÉÍÓÚÜÑ])/g, '$1, $2')
+    .replace(/([a-zA-ZáéíóúüñÁÉÍÓÚÜÑ0-9]);([a-zA-ZáéíóúüñÁÉÍÓÚÜÑ])/g, '$1; $2')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+
+  return s.replace(/@@MATH(\d+)@@/g, (_, idx) => mathTokens[Number(idx)] || '');
 }
 
 function setModuleFailedStatus(modKey, reason = 'No se pudo generar este módulo.') {
@@ -279,15 +397,20 @@ function safeParseJsonWithMathEscapes(rawText = '') {
   const match = cleaned.match(/(\{[\s\S]*\}|\[[\s\S]*\])/);
   if (match) cleaned = match[0];
 
+  const protectedLatex = cleaned.replace(
+    /(?<!\\)\\(frac|tfrac|dfrac|text|textbf|textit|times|tan|theta|to|tau|bar|beta|binom|bmod|rho|right|rightarrow|neq|nabla|nu)\b/g,
+    '\\\\$1'
+  );
+
   try {
-    return JSON.parse(cleaned);
+    return JSON.parse(protectedLatex);
   } catch (_) {
     let fixed = '';
     let inString = false;
     let escaped = false;
 
-    for (let i = 0; i < cleaned.length; i++) {
-      const ch = cleaned[i];
+    for (let i = 0; i < protectedLatex.length; i++) {
+      const ch = protectedLatex[i];
       if (!inString) {
         if (ch === '"') inString = true;
         fixed += ch;
@@ -301,20 +424,14 @@ function safeParseJsonWithMathEscapes(rawText = '') {
       }
 
       if (ch === '\\') {
-        const next = cleaned[i + 1] || '';
+        const next = protectedLatex[i + 1] || '';
         const validEscapeNext = ['"', '\\', '/', 'b', 'f', 'n', 'r', 't', 'u'];
-        if (next === 'u' && /^[0-9a-fA-F]{4}/.test(cleaned.slice(i + 2, i + 6))) {
+        if (next === 'u' && /^[0-9a-fA-F]{4}/.test(protectedLatex.slice(i + 2, i + 6))) {
           fixed += ch;
           escaped = true;
         } else if (validEscapeNext.includes(next) && next !== 'u') {
-          const rest = cleaned.slice(i + 1);
-          const looksLikeLatexCommand = /^(frac|times|tan|theta|to|text|tfrac|neq|nabla|not|in|int|infty|alpha|beta|bar|binom|bmod|cdot|cos|cot|csc|cup|cap|delta|div|eta|epsilon|exists|forall|gamma|geq|hat|kappa|lambda|leq|lim|log|ln|max|min|mu|nu|omega|phi|pi|pm|prod|psi|rho|sigma|sin|sqrt|sum|tau|vec|xi|zeta)\b/.test(rest);
-          if (looksLikeLatexCommand) {
-            fixed += '\\\\';
-          } else {
-            fixed += ch;
-            escaped = true;
-          }
+          fixed += ch;
+          escaped = true;
         } else {
           fixed += '\\\\';
         }
@@ -673,7 +790,7 @@ function getInlineAttachmentsPayload() {
 }
 
 function cleanStudyTextForPrompt(raw = '', maxChars = 10000) {
-  return String(raw)
+  return repairBrokenPdfWords(String(raw))
     .replace(/\r\n/g, '\n')
     .replace(/[ \t]{2,}/g, ' ')
     .replace(/\n{3,}/g, '\n\n')
@@ -1061,7 +1178,8 @@ el.files.addEventListener('change', async (e) => {
         for (let i = 1; i <= pdf.numPages; i++) {
           const page = await pdf.getPage(i);
           const textContent = await page.getTextContent();
-          fileText += `--- Página ${i} ---\n` + textContent.items.map(item => item.str).join(' ') + '\n\n';
+          const rawPageText = textContent.items.map(item => item.str).join(' ');
+          fileText += `--- Página ${i} ---\n` + repairBrokenPdfWords(rawPageText) + '\n\n';
         }
         if (file.size <= 12 * 1024 * 1024) {
           inlinePayload = { inline_data: { mime_type: 'application/pdf', data: base64Raw } };
@@ -1120,7 +1238,7 @@ const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
    BLINDAJE Y RENDERIZADO DE FÓRMULAS (KATEX)
 ========================================= */
 function normalizeMathString(str = '', forceBlock = false) {
-  let clean = String(str)
+  let clean = normalizeReadableSpacedText(str)
     .replace(/```(?:latex|math|tex)?\s*/gi, '')
     .replace(/```/g, '')
     .replace(/`+(\$\$[\s\S]*?\$\$|\$[^$\n]+?\$)`+/g, '$1')
@@ -1135,7 +1253,8 @@ function normalizeMathString(str = '', forceBlock = false) {
 }
 
 function formatMathTextHtml(str = '', forceBlock = false) {
-  return escapeHtmlBasic(normalizeMathString(str, forceBlock));
+  const escaped = escapeHtmlBasic(normalizeMathString(str, forceBlock));
+  return escaped.replace(/＄/g, '<span>$</span>');
 }
 
 function sanitizeAndRenderMath(containerEl) {
@@ -1167,8 +1286,8 @@ function sanitizeAndRenderMath(containerEl) {
 
   textNodes.forEach((node) => {
     const val = node.nodeValue;
-    if (val && (val.includes('`') || val.includes('\\[') || val.includes('\\('))) {
-      node.nodeValue = val
+    if (val && (val.includes('`') || val.includes('\\[') || val.includes('\\(') || val.includes('$'))) {
+      node.nodeValue = stripFalseCurrencyMath(val)
         .replace(/`+(\$\$[\s\S]*?\$\$|\$[^$\n]+?\$)`+/g, '$1')
         .replace(/\\\[([\s\S]*?)\\\]/g, '$$$$$1$$$$')
         .replace(/\\\(([\s\S]*?)\\\)/g, '$$$1$$');
@@ -1186,6 +1305,15 @@ function sanitizeAndRenderMath(containerEl) {
       ignoredTags: ['script', 'noscript', 'style', 'textarea']
     });
   }
+
+  // Restaura cualquier símbolo de moneda protegido después de renderizar KaTeX
+  const postWalker = document.createTreeWalker(containerEl, NodeFilter.SHOW_TEXT, null);
+  let postNode;
+  while ((postNode = postWalker.nextNode())) {
+    if (postNode.nodeValue && postNode.nodeValue.includes('＄')) {
+      postNode.nodeValue = postNode.nodeValue.replace(/＄/g, '$');
+    }
+  }
 }
 
 async function fetchModuleFromGemini(text, inlineAttachments, subject, goal, depth, moduleType, apiKey, model, timeoutMs = 14000) {
@@ -1200,10 +1328,10 @@ async function fetchModuleFromGemini(text, inlineAttachments, subject, goal, dep
 
   const limits = depthLimits[depth] || depthLimits.medio;
   const formulaInstruction =
-    'REGLAS ESTRICTAS PARA FÓRMULAS Y JSON: Escribe expresiones matemáticas usando $...$ o $$...$$. En JSON válido, si escribes una barra invertida dentro de una cadena, usa doble barra (\\\\) para que el JSON no falle al parsearse. Evita comillas dobles sin escapar dentro de textos. Cuida la ortografía y acentuación en español.';
+    'REGLAS ESTRICTAS DE REDACCIÓN Y FÓRMULAS: Escribe en español natural con espacios normales entre todas las palabras y números. Usa $...$ o $$...$$ ÚNICAMENTE para ecuaciones matemáticas cortas (nunca encierres oraciones, ejemplos ni cantidades de dinero como "$100 MXN" entre signos $...$). En JSON válido, duplica siempre la barra invertida de LaTeX (por ejemplo: $$SROI = \\\\frac{Valor\\\\ Social\\\\ Total}{Inversión\\\\ Total}$$).';
 
   const prompts = {
-    summary: `Crea una guía de estudio completa, bien desarrollada y clara sobre "${subject}" (Objetivo: ${goal}). ${formulaInstruction} Devuelve ÚNICAMENTE un objeto JSON válido: {"generalSummary": "Síntesis amplia de 3 a 4 oraciones que explique el panorama general del tema, cómo se conectan sus partes y cómo ayuda a cumplir el objetivo.", "concepts": [{"title": "Concepto", "desc": "Explicación detallada de 2 a 3 oraciones con su funcionamiento y contexto dentro del tema.", "example": "Ejemplo práctico concreto y bien explicado.", "relevance": "Punto clave para examen o error frecuente que conviene evitar, explicado con claridad."}]} con ${limits.summary} conceptos. Sin texto extra.`,
+    summary: `Crea una guía de estudio completa, bien desarrollada y clara sobre "${subject}" (Objetivo: ${goal}). ${formulaInstruction} Devuelve ÚNICAMENTE un objeto JSON válido: {"generalSummary": "Síntesis amplia de 3 a 4 oraciones que explique el panorama general del tema, cómo se conectan sus partes y cómo ayuda a cumplir el objetivo.", "concepts": [{"title": "Concepto", "desc": "Explicación clara de 2 oraciones con su funcionamiento dentro del tema.", "example": "Ejemplo práctico breve y claro en 1 oración.", "relevance": "Punto clave para examen o error frecuente en 1 oración."}]} con ${limits.summary} conceptos de extensión equilibrada entre sí. Sin texto extra.`,
     formulas: `Extrae hasta ${limits.formulas} fórmulas principales de "${subject}". ${formulaInstruction} Si NO hay fórmulas, devuelve []. Devuelve ÚNICAMENTE un array JSON: [{"name": "Nombre", "formula": "$$Expresión LaTeX$$", "explanation": "Explicación detallada y clara", "whenToUse": "Cuándo aplicarla y en qué condiciones", "variables": [{"symbol": "$x$", "meaning": "Qué es", "units": "Unidad"}], "exampleTip": "Ejemplo o consejo práctico"}]. Sin texto extra.`,
     cards: `Genera ${limits.cards} tarjetas de estudio claras y bien explicadas sobre "${subject}". ${formulaInstruction} Devuelve ÚNICAMENTE un array JSON: [{"front": "Pregunta o concepto", "back": "Respuesta clara, completa y fácil de repasar"}]. Sin texto extra.`,
     quiz: `Genera ${limits.quiz} preguntas de opción múltiple sobre "${subject}". ${formulaInstruction} Devuelve ÚNICAMENTE un array JSON: [{"id": 0, "question": "Pregunta", "options": ["A", "B", "C", "D"], "answer": "Opción exacta"}]. Sin texto extra.`,
@@ -1293,21 +1421,25 @@ async function renderResult(type, data) {
     conceptsList.forEach(item => {
       const rawTitle = item.title || 'Concepto';
       const rawDesc = typeof item.desc === 'string' ? item.desc : (typeof item === 'string' ? item : '');
-      const rawExample = item.example || '';
+      const rawExample = item.example || 'Aplica este concepto en un caso práctico del tema para reforzarlo.';
+      const rawRelevance = item.relevance || 'Fundamental para el examen.';
+
       const title = formatMathTextHtml(rawTitle);
       const desc = formatMathTextHtml(rawDesc);
-      const example = rawExample ? formatMathTextHtml(rawExample) : '';
-      const relevance = formatMathTextHtml(item.relevance || 'Fundamental para el examen.');
+      const example = formatMathTextHtml(rawExample);
+      const relevance = formatMathTextHtml(rawRelevance);
 
       html += `
         <div class="concept-card" data-search="${escapeHtmlBasic(rawTitle.toLowerCase())} ${escapeHtmlBasic(rawDesc.toLowerCase())} ${escapeHtmlBasic(rawExample.toLowerCase())}">
-          <div>
+          <div class="concept-card-top">
             <div class="concept-card-header">
               <div class="concept-title">${title}</div>
               <span class="concept-badge-exam">Guía</span>
             </div>
             <div class="concept-body">${desc}</div>
-            ${example ? `<div class="concept-body" style="color: var(--text-main); font-size: 0.82rem; background: rgba(99, 102, 241, 0.06); padding: 8px 10px; border-radius: 8px;"><strong>Ejemplo:</strong> ${example}</div>` : ''}
+            <div class="concept-example-box">
+              <div><strong>Ejemplo:</strong> ${example}</div>
+            </div>
           </div>
           <div class="concept-footer-relevance">
             <strong>Clave / Cuidado:</strong> ${relevance}
@@ -1432,20 +1564,81 @@ async function renderResult(type, data) {
 
   } else if (type === 'cards') {
     el.resultTitle.textContent = 'Tarjetas Flashcards';
+    const allCards = Array.isArray(data) ? [...data] : [];
+    let remainingCards = [...allCards];
     let idx = 0;
-    let masteredCount = 0;
+
+    const resetDeck = () => {
+      remainingCards = [...allCards];
+      idx = 0;
+      const cardEl = document.getElementById('fcCard3d');
+      if (cardEl) cardEl.classList.remove('flipped');
+      updateCardView();
+    };
 
     const updateCardView = () => {
-      const c = data[idx];
+      const totalCount = allCards.length;
+      const masteredCount = Math.max(0, totalCount - remainingCards.length);
+      const allDone = totalCount > 0 && remainingCards.length === 0;
+
+      const completedBannerHtml = allDone
+        ? `
+          <div class="fc-completed-banner" role="status">
+            <span>¡Aprendistes todas las tarjetas (${masteredCount} / ${totalCount})!</span>
+            <button type="button" class="btn-fc-master" id="resetCardsBannerBtn">Restablecer mazo</button>
+          </div>
+        `
+        : '';
+
+      if (allDone) {
+        el.view.innerHTML = `
+          ${fallbackNoticeHtml}
+          <div class="flashcard-wrapper">
+            <div class="flashcard-top-bar">
+              <div class="fc-counter-badge">
+                <span>0 tarjetas pendientes</span>
+                <span class="fc-mastered-chip">${masteredCount} / ${totalCount} aprendidas</span>
+              </div>
+            </div>
+
+            ${completedBannerHtml}
+
+            <div class="fc-card-3d" style="cursor: default;">
+              <div class="fc-card-inner" style="transform: none;">
+                <div class="fc-card-front" style="position: relative; backface-visibility: visible;">
+                  <span class="fc-badge fc-badge-back">¡Completado!</span>
+                  <div class="fc-main-text">Aprendistes todas las tarjetas</div>
+                  <span class="fc-hint-flip">Puedes restablecer el mazo cuando quieras</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="fc-controls-row" style="justify-content: center;">
+              <button type="button" class="btn-fc-master" id="resetCardsBtn">Restablecer tarjetas</button>
+            </div>
+          </div>
+        `;
+        bindRetrySingleModuleButton(type);
+        document.getElementById('resetCardsBtn')?.addEventListener('click', resetDeck);
+        document.getElementById('resetCardsBannerBtn')?.addEventListener('click', resetDeck);
+        return;
+      }
+
+      if (idx >= remainingCards.length) idx = 0;
+      const c = remainingCards[idx];
+
       el.view.innerHTML = `
         ${fallbackNoticeHtml}
         <div class="flashcard-wrapper">
           <div class="flashcard-top-bar">
             <div class="fc-counter-badge">
-              <span>Tarjeta ${idx + 1} de ${data.length}</span>
-              <span class="fc-mastered-chip">${masteredCount} dominadas</span>
+              <span>Tarjeta ${idx + 1} de ${remainingCards.length} restantes</span>
+              <span class="fc-mastered-chip">${masteredCount} / ${totalCount} aprendidas</span>
             </div>
-            <div style="font-size:0.78rem; color:var(--text-muted);">Toca para voltear</div>
+            <div style="display:flex; align-items:center; gap:8px;">
+              ${masteredCount > 0 ? `<button type="button" class="btn-fc-nav" id="resetCardsQuickBtn">Reiniciar</button>` : ''}
+              <span style="font-size:0.78rem; color:var(--text-muted);">Toca para voltear</span>
+            </div>
           </div>
 
           <div class="fc-card-3d" id="fcCard3d">
@@ -1464,10 +1657,10 @@ async function renderResult(type, data) {
           </div>
 
           <div class="fc-controls-row">
-            <button class="btn-fc-nav" id="prevCardBtn">Anterior</button>
-            <button class="btn-fc-flip" id="flipCardBtn">Girar</button>
-            <button class="btn-fc-master" id="masterCardBtn">¡Me la sé!</button>
-            <button class="btn-fc-nav" id="nextCardBtn">Siguiente</button>
+            <button type="button" class="btn-fc-nav" id="prevCardBtn">Anterior</button>
+            <button type="button" class="btn-fc-flip" id="flipCardBtn">Girar</button>
+            <button type="button" class="btn-fc-master" id="masterCardBtn">¡Me la sé!</button>
+            <button type="button" class="btn-fc-nav" id="nextCardBtn">Siguiente</button>
           </div>
         </div>
       `;
@@ -1482,9 +1675,23 @@ async function renderResult(type, data) {
       card3d.onclick = toggleFlip;
       flipBtn.onclick = toggleFlip;
 
-      document.getElementById('prevCardBtn').onclick = () => { idx = (idx - 1 + data.length) % data.length; updateCardView(); };
-      document.getElementById('nextCardBtn').onclick = () => { idx = (idx + 1) % data.length; updateCardView(); };
-      document.getElementById('masterCardBtn').onclick = () => { masteredCount = Math.min(data.length, masteredCount + 1); idx = (idx + 1) % data.length; updateCardView(); };
+      document.getElementById('resetCardsQuickBtn')?.addEventListener('click', resetDeck);
+
+      document.getElementById('prevCardBtn').onclick = () => {
+        card3d.classList.remove('flipped');
+        idx = (idx - 1 + remainingCards.length) % remainingCards.length;
+        updateCardView();
+      };
+      document.getElementById('nextCardBtn').onclick = () => {
+        card3d.classList.remove('flipped');
+        idx = (idx + 1) % remainingCards.length;
+        updateCardView();
+      };
+      document.getElementById('masterCardBtn').onclick = () => {
+        remainingCards.splice(idx, 1);
+        if (idx >= remainingCards.length) idx = 0;
+        updateCardView();
+      };
     };
 
     updateCardView();
@@ -1703,7 +1910,7 @@ async function renderResult(type, data) {
 el.saveTopicBtn.addEventListener('click', () => {
   const hasCached = Object.keys(cachedModulesData).length > 0;
   if (!currentGeneratedData && !hasCached) {
-    alert('Primero genera un tema antes de guardarlo.');
+    showBelowSaveMessage('Primero genera un tema antes de guardarlo.', true);
     return;
   }
 
@@ -1742,7 +1949,10 @@ el.saveTopicBtn.addEventListener('click', () => {
     const updatedTopics = [newTopicFull, ...topics];
     localStorage.setItem('studyline_saved_topics', JSON.stringify(updatedTopics));
     renderSavedTopics();
-    alert('¡Tema guardado con éxito!');
+    showBelowSaveMessage('Tema guardado en el historial.');
+    if (typeof assistantSaveBannerHook === 'function') {
+      assistantSaveBannerHook('(Guardado en el historial. Tu yo del futuro te va a agradecer tenerlo listo).');
+    }
   } catch (err) {
     try {
       const newTopicLight = {
@@ -1752,9 +1962,12 @@ el.saveTopicBtn.addEventListener('click', () => {
       const updatedLight = [newTopicLight, ...topics];
       localStorage.setItem('studyline_saved_topics', JSON.stringify(updatedLight));
       renderSavedTopics();
-      alert('¡Tema guardado con éxito! (Los archivos adjuntos eran muy pesados y no se incluyeron en el historial, pero todo el contenido generado quedó guardado).');
+      showBelowSaveMessage('Tema guardado (sin archivos adjuntos pesados).');
+      if (typeof assistantSaveBannerHook === 'function') {
+        assistantSaveBannerHook('(Guardado en el historial. Los archivos pesados no entraron, pero tu estudio quedó seguro).');
+      }
     } catch (innerErr) {
-      alert('El almacenamiento local de tu navegador está lleno. Elimina algún tema antiguo del historial e inténtalo de nuevo.');
+      showBelowSaveMessage('Almacenamiento lleno. Elimina algún tema antiguo.', true);
     }
   }
 });
@@ -1915,7 +2128,6 @@ function startRpgAssistant() {
   const spriteBtn = document.getElementById('rpgSpriteBtn');
   const genButton = document.getElementById('genBtn');
   const resultCard = document.getElementById('resultCard');
-  const saveTopicBtn = document.getElementById('saveTopicBtn');
   const secretVlssBtnEl = document.getElementById('secretVlssBtn');
   const filesInput = document.getElementById('files');
   const imageFilesInput = document.getElementById('imageFiles');
@@ -2025,6 +2237,12 @@ function startRpgAssistant() {
   let announcedAllMastered = false;
   let spriteClickCount = 0;
 
+  function isSignerySignVisible() {
+    if (isDismissing) return false;
+    const style = window.getComputedStyle(assistantWidget);
+    return style.display !== 'none' && style.visibility !== 'hidden';
+  }
+
   function stopAllClickAudios() {
     clickAudios.forEach((aud) => {
       if (aud) {
@@ -2115,7 +2333,7 @@ function startRpgAssistant() {
   }
 
   function showBubbleText(message, autoHideMs = 8000) {
-    if (!message || isDismissing) return;
+    if (!message || !isSignerySignVisible()) return;
     clearInterval(typingTimer);
     clearTimeout(autoHideTimer);
 
@@ -2142,6 +2360,14 @@ function startRpgAssistant() {
     }
   }
 
+  assistantSaveBannerHook = (msg) => {
+    if (!isSignerySignVisible()) {
+      hideBubble();
+      return;
+    }
+    showBubbleText(msg, 6500);
+  };
+
   dismissBtn?.addEventListener('click', (e) => {
     e.preventDefault();
     e.stopPropagation();
@@ -2163,7 +2389,7 @@ function startRpgAssistant() {
   spriteBtn?.addEventListener('click', (e) => {
     e.preventDefault();
     e.stopPropagation();
-    if (isGeneratingStudy || isDismissing) return;
+    if (isGeneratingStudy || !isSignerySignVisible()) return;
 
     const item = signeryClickInteractions[spriteClickCount % signeryClickInteractions.length];
     spriteClickCount += 1;
@@ -2174,7 +2400,7 @@ function startRpgAssistant() {
   });
 
   setTimeout(() => {
-    if (!isGeneratingStudy && !isDismissing) {
+    if (!isGeneratingStudy && isSignerySignVisible()) {
       showBubbleText(
         '(Es Signery.) ¡Hola! La verdadera pista para el examen estaba en abrir Studyline y ponerte a estudiar.',
         8500
@@ -2184,7 +2410,7 @@ function startRpgAssistant() {
 
   if (genButton) {
     genButton.addEventListener('click', () => {
-      if (isDismissing) return;
+      if (!isSignerySignVisible()) return;
 
       const hasText = Boolean(el.text?.value.trim());
       const hasUploadedFiles = Array.isArray(uploadedFilesList) && uploadedFilesList.length > 0;
@@ -2213,7 +2439,7 @@ function startRpgAssistant() {
         if (!genButton.disabled && isGeneratingStudy) {
           btnObserver.disconnect();
           isGeneratingStudy = false;
-          if (resultCard && !resultCard.hidden) {
+          if (resultCard && !resultCard.hidden && isSignerySignVisible()) {
             playAudioClip(readyAudioEl);
             showBubbleText(
               '(¡Listo! Ya quedó preparado tu material. Prometo no discutir con el temario... hoy).',
@@ -2230,7 +2456,7 @@ function startRpgAssistant() {
   }
 
   filesInput?.addEventListener('change', () => {
-    if (!isGeneratingStudy && !isDismissing && filesInput.files?.length) {
+    if (!isGeneratingStudy && isSignerySignVisible() && filesInput.files?.length) {
       showBubbleText(
         '(Documento listo. Ya puedes generar tu resumen, fórmulas, tarjetas y exámenes).',
         6500
@@ -2239,7 +2465,7 @@ function startRpgAssistant() {
   });
 
   imageFilesInput?.addEventListener('change', () => {
-    if (!isGeneratingStudy && !isDismissing && imageFilesInput.files?.length) {
+    if (!isGeneratingStudy && isSignerySignVisible() && imageFilesInput.files?.length) {
       showBubbleText(
         '(¡Imagen cargada! Prometo no olerla más de una vez antes de analizarla).',
         6500
@@ -2247,19 +2473,8 @@ function startRpgAssistant() {
     }
   });
 
-  saveTopicBtn?.addEventListener('click', () => {
-    if (isDismissing) return;
-    const hasCached = Object.keys(cachedModulesData).length > 0;
-    if (hasCached || currentGeneratedData) {
-      showBubbleText(
-        '(Guardado en el historial. Tu yo del futuro te va a agradecer tenerlo listo).',
-        6500
-      );
-    }
-  });
-
   secretVlssBtnEl?.addEventListener('click', () => {
-    if (isDismissing) return;
+    if (!isSignerySignVisible()) return;
     if (isVlssActive) {
       showBubbleText('(Modo VLSS55 activo. Modo concentración máxima en marcha).', 6500);
     } else {
@@ -2268,7 +2483,12 @@ function startRpgAssistant() {
   });
 
   viewContainer?.addEventListener('click', (e) => {
-    if (isGeneratingStudy || isDismissing) return;
+    if (isGeneratingStudy || !isSignerySignVisible()) return;
+
+    if (e.target.closest('#resetCardsBtn, #resetCardsBannerBtn, #resetCardsQuickBtn')) {
+      announcedAllMastered = false;
+      return;
+    }
 
     if (e.target.closest('#masterCardBtn')) {
       const cardsData = cachedModulesData.cards;

@@ -71,7 +71,8 @@ body {
   will-change: opacity;
 }
 
-.landscape-layer.active {
+.landscape-layer.active,
+.landscape-bg.active {
   opacity: 1;
 }
 
@@ -326,19 +327,90 @@ textarea { resize: vertical; margin-bottom: 14px; }
 .summary-search-input { max-width: 100%; }
 @media(min-width: 600px) { .summary-search-input { max-width: 280px; } }
 
-.concepts-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; margin-bottom: 20px; }
-@media (max-width: 480px) {
-  .concepts-grid { grid-template-columns: repeat(2, 1fr); gap: 10px; }
+/* Conceptos Clave: misma altura y estructura uniforme en todas las tarjetas */
+.concepts-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 20px;
+  align-items: stretch;
+}
+@media (max-width: 700px) {
+  .concepts-grid { grid-template-columns: minmax(0, 1fr); gap: 12px; }
 }
 .concept-card {
-  background: var(--input-bg); border: 1px solid var(--panel-border); border-radius: 12px;
-  padding: 14px; display: flex; flex-direction: column; justify-content: space-between;
+  background: var(--input-bg);
+  border: 1px solid var(--panel-border);
+  border-radius: 12px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+  height: 100%;
+  min-width: 0;
 }
-.concept-card-header { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 10px; gap: 6px; }
-.concept-title { font-size: 0.96rem; font-weight: 700; color: var(--text-main); }
-.concept-badge-exam { background: rgba(239, 68, 68, 0.15); color: var(--danger); font-size: 0.66rem; font-weight: 800; padding: 2px 6px; border-radius: 6px; flex-shrink: 0; }
-.concept-body { font-size: 0.86rem; color: var(--text-muted); line-height: 1.5; margin-bottom: 12px; }
-.concept-footer-relevance { font-size: 0.78rem; border-top: 1px solid var(--panel-border); padding-top: 10px; color: var(--text-main); }
+.concept-card-top {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1;
+}
+.concept-card-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+  min-height: 44px;
+}
+.concept-title {
+  font-size: 0.96rem;
+  font-weight: 700;
+  color: var(--text-main);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.concept-badge-exam {
+  background: rgba(239, 68, 68, 0.15);
+  color: var(--danger);
+  font-size: 0.66rem;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: 6px;
+  flex-shrink: 0;
+}
+.concept-body {
+  font-size: 0.86rem;
+  color: var(--text-muted);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.concept-example-box {
+  color: var(--text-main);
+  font-size: 0.82rem;
+  line-height: 1.5;
+  background: rgba(99, 102, 241, 0.06);
+  border: 1px solid rgba(99, 102, 241, 0.16);
+  padding: 10px 12px;
+  border-radius: 8px;
+  min-height: 62px;
+  display: flex;
+  align-items: flex-start;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.concept-footer-relevance {
+  font-size: 0.8rem;
+  line-height: 1.5;
+  border-top: 1px solid var(--panel-border);
+  padding-top: 10px;
+  min-height: 58px;
+  color: var(--text-main);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
 .concept-footer-relevance strong { color: var(--warning); }
 
 /* Apartado de Fórmulas y KaTeX */
@@ -405,6 +477,8 @@ textarea { resize: vertical; margin-bottom: 14px; }
   font-size: 0.9rem;
   color: var(--text-muted);
   line-height: 1.55;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .formula-variables {
@@ -490,9 +564,24 @@ textarea { resize: vertical; margin-bottom: 14px; }
 
 /* Flashcards 3D */
 .flashcard-wrapper { max-width: 100%; user-select: none; }
-.flashcard-top-bar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; padding: 0 2px; }
-.fc-counter-badge { font-size: 0.82rem; font-weight: 700; color: var(--text-main); display: flex; align-items: center; gap: 8px; }
+.flashcard-top-bar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; padding: 0 2px; flex-wrap: wrap; gap: 8px; }
+.fc-counter-badge { font-size: 0.82rem; font-weight: 700; color: var(--text-main); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .fc-mastered-chip { background: rgba(16, 185, 129, 0.18); color: var(--success); padding: 3px 10px; border-radius: 99px; font-size: 0.75rem; font-weight: 700; border: 1px solid rgba(16, 185, 129, 0.35); }
+.fc-completed-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  background: rgba(16, 185, 129, 0.12);
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  border-radius: 12px;
+  padding: 12px 16px;
+  margin-bottom: 14px;
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: var(--text-main);
+}
 .fc-card-3d { perspective: 1000px; height: 300px; cursor: pointer; margin-bottom: 16px; }
 .fc-card-inner { position: relative; width: 100%; height: 100%; text-align: center; transition: transform 0.5s cubic-bezier(0.4, 0, 0.2, 1); transform-style: preserve-3d; border-radius: 16px; box-shadow: var(--shadow); }
 .fc-card-3d.flipped .fc-card-inner { transform: rotateY(180deg); }
@@ -506,11 +595,11 @@ textarea { resize: vertical; margin-bottom: 14px; }
 .fc-badge-front { background: rgba(99, 102, 241, 0.12); color: var(--primary); }
 .fc-badge-back { background: rgba(16, 185, 129, 0.2); color: var(--success); }
 .fc-hint-flip { background: var(--bg-main); padding: 4px 10px; border-radius: 6px; font-size: 0.72rem; font-weight: 600; color: var(--text-muted); border: 1px solid var(--panel-border); }
-.fc-main-text { font-size: 1rem; font-weight: 700; line-height: 1.4; max-width: 90%; margin: auto; }
+.fc-main-text { font-size: 1rem; font-weight: 700; line-height: 1.45; max-width: 92%; margin: auto; overflow-wrap: anywhere; word-break: break-word; }
 .fc-controls-row { display: flex; justify-content: center; align-items: center; gap: 8px; flex-wrap: wrap; }
 .btn-fc-nav { background: var(--input-bg); color: var(--text-main); border: 1px solid var(--panel-border); padding: 8px 12px; border-radius: 10px; font-size: 0.82rem; font-weight: 600; cursor: pointer; }
-.btn-fc-flip { background: var(--primary); color: white; padding: 9px 20px; border-radius: 10px; font-size: 0.88rem; font-weight: 700; }
-.btn-fc-master { background: rgba(16, 185, 129, 0.18); color: var(--success); border: 1px solid rgba(16, 185, 129, 0.35); padding: 8px 12px; border-radius: 10px; font-size: 0.8rem; font-weight: 700; cursor: pointer; }
+.btn-fc-flip { background: var(--primary); color: white; border: none; padding: 9px 20px; border-radius: 10px; font-size: 0.88rem; font-weight: 700; cursor: pointer; }
+.btn-fc-master { background: rgba(16, 185, 129, 0.18); color: var(--success); border: 1px solid rgba(16, 185, 129, 0.35); padding: 8px 14px; border-radius: 10px; font-size: 0.82rem; font-weight: 700; cursor: pointer; }
 
 /* Historial */
 .topic-item { display: flex; justify-content: space-between; align-items: center; padding: 10px 12px; border: 1px solid var(--panel-border); border-radius: 10px; margin-bottom: 8px; background: var(--input-bg); }
